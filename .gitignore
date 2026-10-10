@@ -15,6 +15,7 @@ Manifest.toml
 /bench/data/
 /bench/results/
 /bench/.venv/
+/bench/.CondaPkg/
 /bench/__pycache__/
 /bench/faiss/__pycache__/
 
