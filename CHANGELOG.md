@@ -24,6 +24,10 @@ breaking change.
   (`Pkg.test(; test_args = ["jet"])` / `["format"]`).
 - `single_query_parallelizes(n_vectors)`: the rule behind the
   block-parallel single-query path, exported for tuning and bindings.
+- `bench/` comparison harness against FAISS (flat, HNSW, IVF-PQ),
+  SimilaritySearch.jl and NearestNeighborDescent.jl on one shared corpus
+  with exact ground truth; the measured table and verdict live in
+  `bench/README.md`.
 - `dev/README.md` documenting the Rust cross-validation corpus, the
   Julia/Rust benchmark harnesses, the profiling experiments, and the
   Docker/QEMU recipe for aarch64 verification; a

@@ -113,6 +113,8 @@ Optionally, `calibrate!(index, sample)` fits a tiny per-coordinate correction to
 - [Guide](docs/src/guide.md) — algorithm, filtering, threading, persistence, precision notes.
 - [API reference](docs/src/reference.md) — every exported function.
 - [Validation & development](docs/src/validation.md) — fidelity vs Rust, benchmarks, dev tools.
+- [Benchmarks vs FAISS / SimilaritySearch / NNDescent](bench/README.md) — memory, build and
+  query comparisons on one shared corpus.
 
 Build the docs locally:
 

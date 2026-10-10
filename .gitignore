@@ -9,5 +9,14 @@ Manifest.toml
 /dev/logs/
 /dev/*/target/
 
+# Bench harness (environment, corpus and results are generated)
+/bench/Project.toml
+/bench/Manifest.toml
+/bench/data/
+/bench/results/
+/bench/.venv/
+/bench/__pycache__/
+/bench/faiss/__pycache__/
+
 # Local agent notes (not published)
 AGENTS.md
