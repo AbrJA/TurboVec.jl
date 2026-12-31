@@ -308,8 +308,9 @@ The committed TQ+ calibration as `(shift = …, scale = …)`, or `nothing`
 when the index is uncalibrated. The vectors are copies.
 """
 function calibration(index::TurboQuantIndex)
-    is_calibrated(index) ? (shift = copy(index.tqplus_shift),
-                            scale = copy(index.tqplus_scale)) : nothing
+    is_calibrated(index) ?
+    (shift = copy(index.tqplus_shift),
+     scale = copy(index.tqplus_scale)) : nothing
 end
 
 """No-op kept for API parity: this port has no search caches to warm."""
