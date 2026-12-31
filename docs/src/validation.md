@@ -64,6 +64,12 @@ Accepted: the 32-vector blocked code layout with u8 nibble LUTs and integer accu
 AVX2 `vpshufb` and AVX-512BW pair kernels via `Base.llvmcall` with a bit-identical scalar
 fallback; radix-8 block-Hadamard rotation; fused rotate+quantize per row (no `dim × n`
 intermediate); and two queries per code pass (`scan_pair2`), which cut batch search ~1.6x.
+Per-query LUT preparation now reuses one workspace per worker task and builds the table in
+two passes (the second recomputes each group's values in the same arithmetic order instead
+of materialising the `32 × ng` value matrix): an 8-query batch at dim 768/4-bit costs
+~41 KB single-threaded (~139 KB at 4 threads) against ~610 KB before, a single query drops
+from ~73 KB to ~21 KB, and `prepare_lut` itself is ~13% faster (no 49 KB round-trip).
+`TopK` results are sorted as concrete `(score, index)` pairs (2–3× faster for k ≥ 64).
 
 Measured and rejected, with the numbers that killed them (100k × 768 4-bit scan, 1 thread):
 

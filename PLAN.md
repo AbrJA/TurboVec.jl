@@ -8,11 +8,16 @@ gates. Terms:
 - **P1** — hardening; do before claiming production parity.
 - **P2** — polish and growth; after 1.0 or opportunistically.
 
-**Status:** Phase 0 (C1–C5) has landed in commits `b529db4..7a41c43`
-(+ formatter follow-up). Phase 1 (S1, S3–S5) has landed in `535f135` and
-`b9cc895`; S2 is assessed and rejected per the note below. All verified
-with the full suite, bounds/depwarn hardening run, JET, formatter, Aqua,
-and `dev/validate.jl`. Phase 2 remains open.
+**Status:** Phase 0 (C1–C5) landed in `b529db4..7a41c43`; Phase 1 (S1,
+S3–S5) in `535f135`/`b9cc895`/`ddaec59` (S2 assessed and rejected below).
+Phase 2 landed: S6 batch LUT workspace + two-pass LUT build (`e87c895`),
+S7 tuple sort (`99639ab`), `haskey`/`delete!` sugar (`a30599d`), and local
+1.0.0 release prep (version bump, CHANGELOG, docs). All verified with the
+full suite (1785 assertions), bounds/depwarn hardening, JET, formatter,
+Aqua, and `dev/validate.jl`. Remaining external step: push, confirm all CI
+jobs green, register with General, then switch the README install line to
+`Pkg.add("TurboVec")` (not done here because the package is not registered
+yet).
 
 Every batch ends with the full verification battery from `AGENTS.md`:
 
@@ -178,11 +183,23 @@ precompile workload would silently stop running for default users (first
 ### 2.2 Growth features (choose from `PROPOSALS.md`, all P2)
 
 - Incremental `sync!` (PROPOSALS P1-1, demand-driven): a delta append with
-  the same CRC-32C discipline; reuses `_write_atomic`.
-- `getindex`/`haskey`/`delete!` on `IdMapIndex` for dict-like ergonomics.
+  the same CRC-32C discipline; reuses `_write_atomic`. — not started.
+- `haskey` and `delete!` on `IdMapIndex` — landed. `getindex` was considered
+  and deliberately skipped: the only plausible return value is the internal
+  slot, which is documented as an implementation detail and has no
+  slot-consuming public API (leaking it would add complexity without a use).
 - 4-bit VNNI/`vpermb` AVX-512 kernels (P2-1) — only with access to hardware;
-  NEON remains byte-table based.
-- Python bindings or a DB-adjacent wrapper — only on external demand.
+  NEON remains byte-table based. — not started.
+- Python bindings or a DB-adjacent wrapper — only on external demand. — not
+  started.
+
+### 2.1 outcomes (S6, landed)
+
+- Dim 768 / 4-bit, k = 64: single query 72.8 KB → 20.6 KB; 8-query batch
+  582 KB → 40.6 KB (1 thread) / 139 KB (4 threads); `prepare_lut`
+  ~205 µs → ~177 µs. Guarded by an `@allocated` ceiling in
+  `test/test_type_stability.jl`. S7 (`sorted_results` tuple sort): 3.1 → 1.2 µs
+  at k = 64, 374 → 163 µs at k = 2000.
 
 ### 2.3 Release
 

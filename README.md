@@ -23,7 +23,7 @@ no k-means training, no index rebuilds as your corpus grows.
 | 🆔 **Stable ids** | `IdMapIndex` maps results back to your own `UInt64` ids, with O(1) removal |
 | 💾 **Durable** | atomic, fsynced snapshots — reload and get identical results |
 | 🔒 **Local** | pure Julia, no service, nothing leaves your machine |
-| ✅ **Trustworthy** | bit-identical to the Rust reference for encode; 1751 tests; Aqua-clean |
+| ✅ **Trustworthy** | bit-identical to the Rust reference for encode; 1785 tests; Aqua-clean |
 
 ## 🚀 Quick start
 

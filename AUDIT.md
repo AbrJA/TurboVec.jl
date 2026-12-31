@@ -13,6 +13,11 @@ cross-validation), targeted `Base.return_types` / `code_warntype` probes,
 **Rating: 8.5/10 — production-ready for its stated scope, with four
 data-safety / portability fixes owed before a 1.0.**
 
+> **Resolution status (post-audit):** C1–C5, S1, and S3–S7 are implemented and
+> verified; S2 was assessed and rejected on evidence (see §3). The plan and
+> measurements live in `PLAN.md`; CHANGELOG 1.0.0 lists the user-visible
+> changes.
+
 This is not a typical "first version": it is a disciplined bit-exact port with
 frozen golden corpora, three SIMD kernels fenced in by a scalar reference,
 typed errors, CRC-32C-checked atomic persistence, a precompile workload, and
