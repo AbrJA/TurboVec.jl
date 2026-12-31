@@ -263,16 +263,54 @@ end
 
 # ── query preparation ──────────────────────────────────────────────────────
 
-"""Rotate the query, apply inverse calibration, and build the scan tables."""
-function _prepare_lut(index::TurboQuantIndex, qrow::AbstractVector{Float32},
-                      q::Vector{Float32}, scratch::Vector{Float32})
+"""
+Per-worker reusable buffers for batch query preparation. `q`/`rot` and the
+LUT build scratch are shared sequentially by the two queries of a pair;
+each query has its own `table` slot so both tables stay live through a
+paired scan. Buffers are overwritten by `_prepare_lut!`, so a workspace
+must not be shared across concurrent tasks.
+"""
+struct LutWorkspace
+    q::Vector{Float32}
+    rot::Vector{Float32}
+    scratch::LutScratch
+    tableA::Vector{UInt8}
+    tableB::Vector{UInt8}
+    combA::Vector{UInt8}
+    combB::Vector{UInt8}
+    outA::Vector{Float32}
+    outB::Vector{Float32}
+end
+
+function LutWorkspace(dim::Int, bits::Int)
+    ng = n_byte_groups(dim, bits)
+    # Nibble hosts never build the scalar comb table, so ncomb is 0 there.
+    ncomb = uses_nibble_kernels() ? 0 : 256 * ng
+    LutWorkspace(Vector{Float32}(undef, dim), Vector{Float32}(undef, dim),
+                 LutScratch(bits),
+                 Vector{UInt8}(undef, 32 * ng), Vector{UInt8}(undef, 32 * ng),
+                 Vector{UInt8}(undef, ncomb), Vector{UInt8}(undef, ncomb),
+                 Vector{Float32}(undef, 64), Vector{Float32}(undef, 64))
+end
+
+"""
+    _prepare_lut!(index, qrow, q, rot, sc, table, comb) -> PreparedLut
+
+Rotate `qrow` using `q`/`rot` as working buffers, apply the TQ+ inverse
+calibration, fill `table` (and `comb` on scalar hosts) and return a
+`PreparedLut` aliasing those buffers.
+"""
+function _prepare_lut!(index::TurboQuantIndex, qrow::AbstractVector{Float32},
+                       q::Vector{Float32}, rot::Vector{Float32},
+                       sc::LutScratch, table::Vector{UInt8},
+                       comb::Vector{UInt8})
     dim = index.dim
     bits = index.bit_width
     ng = n_byte_groups(dim, bits)
     @inbounds for d in 1:dim
         q[d] = qrow[d]
     end
-    apply_scaled_into!(index.rotation::Rotation, q, 1.0f0, q, scratch)
+    apply_scaled_into!(index.rotation::Rotation, q, 1.0f0, q, rot)
     bias_corr = 0.0f0
     calibrated = !isempty(index.tqplus_shift)
     if calibrated
@@ -285,17 +323,29 @@ function _prepare_lut(index::TurboQuantIndex, qrow::AbstractVector{Float32},
         end
         bias_corr = Float32(bc)
     end
-    lut = build_query_lut(q, index.centroids, bits, dim)
+    scale, bias = build_query_lut!(table, sc, q, index.centroids, bits, dim)
     # The 256-entry combined table per byte group is the scalar kernel's
     # input only; hosts with nibble kernels never read it, so they skip
     # building it entirely (at dim 768 / 4-bit that is ~100 KB per query).
-    comb = uses_nibble_kernels() ? UInt8[] : _build_comb(lut.table, ng)
-    PreparedLut(lut.table, comb, lut.scale, lut.bias + bias_corr, ng)
+    if !uses_nibble_kernels()
+        _build_comb!(comb, table, ng)
+    end
+    PreparedLut(table, comb, scale, bias + bias_corr, ng)
 end
 
-"""Build the 256-entry combined table per byte group (scalar-kernel input)."""
-function _build_comb(table::Vector{UInt8}, ng::Int)
-    comb = Vector{UInt8}(undef, 256 * ng)
+"""Allocating one-shot `_prepare_lut!`: fresh buffers for a single query."""
+function _prepare_lut(index::TurboQuantIndex, qrow::AbstractVector{Float32},
+                      q::Vector{Float32}, scratch::Vector{Float32})
+    dim = index.dim
+    bits = index.bit_width
+    ng = n_byte_groups(dim, bits)
+    table = Vector{UInt8}(undef, 32 * ng)
+    comb = uses_nibble_kernels() ? UInt8[] : Vector{UInt8}(undef, 256 * ng)
+    _prepare_lut!(index, qrow, q, scratch, LutScratch(bits), table, comb)
+end
+
+"""Fill the 256-entry combined table per byte group (scalar-kernel input)."""
+function _build_comb!(comb::Vector{UInt8}, table::Vector{UInt8}, ng::Int)
     @inbounds for g in 0:(ng - 1)
         lb = g * 32
         cb = g * 256
@@ -305,6 +355,11 @@ function _build_comb(table::Vector{UInt8}, ng::Int)
         end
     end
     comb
+end
+
+"""Allocating `_build_comb!` (used by kernel-parity tests)."""
+function _build_comb(table::Vector{UInt8}, ng::Int)
+    _build_comb!(Vector{UInt8}(undef, 256 * ng), table, ng)
 end
 
 # ── per-query search ───────────────────────────────────────────────────────
@@ -325,13 +380,10 @@ function single_query_parallelizes(n_vectors::Integer)
     n_blocks(Int(n_vectors)) >= SINGLE_QUERY_PARALLEL_MIN_BLOCKS
 end
 
-function _search_one!(index::TurboQuantIndex, qrow::AbstractVector{Float32}, k::Int,
-                      block_parallel::Bool = true,
-                      mask::Union{Nothing,Vector{UInt64}} = nothing)
-    dim = index.dim
-    q = Vector{Float32}(undef, dim)
-    scratch = Vector{Float32}(undef, dim)
-    prep = _prepare_lut(index, qrow, q, scratch)
+function _collect_one!(index::TurboQuantIndex, prep::PreparedLut, k::Int,
+                       block_parallel::Bool,
+                       mask::Union{Nothing,Vector{UInt64}},
+                       out::Vector{Float32})
     ctx = ScanCtx(index)
     topk = TopK(k)
     if block_parallel && Threads.nthreads() > 1 && single_query_parallelizes(index.n)
@@ -346,8 +398,8 @@ function _search_one!(index::TurboQuantIndex, qrow::AbstractVector{Float32}, k::
             r = results[t]
             push!(tasks,
                   Threads.@spawn begin
-                      out = Vector{Float32}(undef, 64)
-                      _scan_blocks!(r, prep, ctx, b0, b1, mask, out)
+                      tout = Vector{Float32}(undef, 64)
+                      _scan_blocks!(r, prep, ctx, b0, b1, mask, tout)
                   end)
         end
         foreach(wait, tasks)
@@ -355,10 +407,29 @@ function _search_one!(index::TurboQuantIndex, qrow::AbstractVector{Float32}, k::
             results[t].size > 0 && merge_topk!(topk, results[t])
         end
     else
-        out = Vector{Float32}(undef, 64)
         _scan_blocks!(topk, prep, ctx, 0, index.n_blocks, mask, out)
     end
     sorted_results(topk)
+end
+
+function _search_one!(index::TurboQuantIndex, qrow::AbstractVector{Float32}, k::Int,
+                      block_parallel::Bool = true,
+                      mask::Union{Nothing,Vector{UInt64}} = nothing)
+    dim = index.dim
+    q = Vector{Float32}(undef, dim)
+    rot = Vector{Float32}(undef, dim)
+    prep = _prepare_lut(index, qrow, q, rot)
+    _collect_one!(index, prep, k, block_parallel, mask,
+                  Vector{Float32}(undef, 64))
+end
+
+# Batch-path single query: reuses the worker's workspace buffers.
+function _search_one_ws!(index::TurboQuantIndex, qrow::AbstractVector{Float32},
+                         k::Int, mask::Union{Nothing,Vector{UInt64}},
+                         ws::LutWorkspace)
+    prep = _prepare_lut!(index, qrow, ws.q, ws.rot, ws.scratch,
+                         ws.tableA, ws.combA)
+    _collect_one!(index, prep, k, false, mask, ws.outA)
 end
 
 @inline function _write_row!(scores::Matrix{Float32}, indices::Matrix{Int},
@@ -423,26 +494,24 @@ function _scan_two_avx512!(topkA::TopK, topkB::TopK, prepA::PreparedLut,
 end
 
 function _search_two!(index::TurboQuantIndex, qrowA::AbstractVector{Float32},
-                      qrowB::AbstractVector{Float32}, k::Int, mask::M) where {M}
-    dim = index.dim
-    prepA = _prepare_lut(index, qrowA, Vector{Float32}(undef, dim),
-                         Vector{Float32}(undef, dim))
-    prepB = _prepare_lut(index, qrowB, Vector{Float32}(undef, dim),
-                         Vector{Float32}(undef, dim))
+                      qrowB::AbstractVector{Float32}, k::Int, mask::M,
+                      ws::LutWorkspace) where {M}
+    prepA = _prepare_lut!(index, qrowA, ws.q, ws.rot, ws.scratch,
+                          ws.tableA, ws.combA)
+    prepB = _prepare_lut!(index, qrowB, ws.q, ws.rot, ws.scratch,
+                          ws.tableB, ws.combB)
     ctx = ScanCtx(index)
     topkA = TopK(k)
     topkB = TopK(k)
-    outA = Vector{Float32}(undef, 64)
-    outB = Vector{Float32}(undef, 64)
     if HAS_AVX512BW
         _scan_two_avx512!(topkA, topkB, prepA, prepB, ctx, index.n_blocks,
-                          mask, outA, outB)
+                          mask, ws.outA, ws.outB)
     elseif HAS_AVX2
         _scan_two_avx2!(topkA, topkB, prepA, prepB, ctx, index.n_blocks,
-                        mask, outA, outB)
+                        mask, ws.outA, ws.outB)
     else
         _scan_two_neon!(topkA, topkB, prepA, prepB, ctx, index.n_blocks,
-                        mask, outA, outB)
+                        mask, ws.outA, ws.outB)
     end
     (sorted_results(topkA), sorted_results(topkB))
 end
@@ -512,24 +581,33 @@ function _search_batch!(index::TurboQuantIndex, queries::AbstractMatrix{Float32}
     if nq == 1
         s1, ix1 = _search_one!(index, view(queries, 1, :), k_eff, true, mask)
         _write_row!(scores, indices, 1, s1, ix1, k_eff)
-    elseif HAS_AVX512BW || HAS_AVX2 || HAS_NEON
-        Threads.@threads for p in 1:cld(nq, 2)
-            qa = 2p - 1
-            qb = 2p
-            if qb > nq
-                s, ix = _search_one!(index, view(queries, qa, :), k_eff, false, mask)
-                _write_row!(scores, indices, qa, s, ix, k_eff)
-            else
-                (sA, iA), (sB, iB) = _search_two!(index, view(queries, qa, :),
-                                                  view(queries, qb, :), k_eff, mask)
-                _write_row!(scores, indices, qa, sA, iA, k_eff)
-                _write_row!(scores, indices, qb, sB, iB, k_eff)
+    elseif uses_nibble_kernels()
+        _parallel_for(cld(nq, 2)) do lo, hi
+            ws = LutWorkspace(index.dim, index.bit_width)
+            for p in lo:hi
+                qa = 2p - 1
+                qb = 2p
+                if qb > nq
+                    s, ix = _search_one_ws!(index, view(queries, qa, :), k_eff,
+                                            mask, ws)
+                    _write_row!(scores, indices, qa, s, ix, k_eff)
+                else
+                    (sA, iA), (sB, iB) = _search_two!(index, view(queries, qa, :),
+                                                      view(queries, qb, :),
+                                                      k_eff, mask, ws)
+                    _write_row!(scores, indices, qa, sA, iA, k_eff)
+                    _write_row!(scores, indices, qb, sB, iB, k_eff)
+                end
             end
         end
     else
-        Threads.@threads for qi in 1:nq
-            s, ix = _search_one!(index, view(queries, qi, :), k_eff, false, mask)
-            _write_row!(scores, indices, qi, s, ix, k_eff)
+        _parallel_for(nq) do lo, hi
+            ws = LutWorkspace(index.dim, index.bit_width)
+            for qi in lo:hi
+                s, ix = _search_one_ws!(index, view(queries, qi, :), k_eff,
+                                        mask, ws)
+                _write_row!(scores, indices, qi, s, ix, k_eff)
+            end
         end
     end
     nothing

@@ -12,12 +12,11 @@ function main()
     tprep = @elapsed for _ in 1:20
         TV._prepare_lut(idx, q, qb, sc)
     end
-    h = TV.TopK(64)
+    ctx = TV.ScanCtx(idx)
     out = Vector{Float32}(undef, 64)
     tscan = @elapsed for _ in 1:5
         h2 = TV.TopK(64)
-        TV._scan_blocks!(h2, prep, idx.codes, idx.scales, idx.n, 0, idx.n_blocks,
-                         nothing, out)
+        TV._scan_blocks!(h2, prep, ctx, 0, idx.n_blocks, nothing, out)
     end
     tfull = @elapsed for _ in 1:5
         search(idx, view(X, 1:1, :), 64)
@@ -25,5 +24,16 @@ function main()
     println("prepare_lut: ", round(tprep / 20 * 1000, digits = 3), " ms/query")
     println("scan:        ", round(tscan / 5 * 1000, digits = 3), " ms/query")
     println("full search: ", round(tfull / 5 * 1000, digits = 3), " ms/query")
+
+    # Steady-state allocations per batch size (dim 768, 4-bit, k = 64).
+    println()
+    println("batch allocations, dim=768 4-bit, k=64, threads=", Threads.nthreads(), ":")
+    for nq in (1, 4, 8)
+        Q = randn(MersenneTwister(10 + nq), Float32, nq, dim)
+        search(idx, Q, 64)
+        search(idx, Q, 64)
+        bytes = @allocated search(idx, Q, 64)
+        println("  nq=", nq, ": ", bytes, " B  (", round(Int, bytes / nq), " B/query)")
+    end
 end
 main()
