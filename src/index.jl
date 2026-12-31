@@ -289,23 +289,14 @@ dim(index::TurboQuantIndex) = index.dim
 """Bits per coordinate (2, 3 or 4)."""
 bit_width(index::TurboQuantIndex) = index.bit_width
 
-"""Per-vector length-renormalization scales, one per slot.
+"""Per-vector length-renormalization scales, one per slot (a copy)."""
+scales(index::TurboQuantIndex) = copy(index.scales)
 
-Returns the index's live internal array — treat it as read-only.
-"""
-scales(index::TurboQuantIndex) = index.scales
+"""Committed TQ+ shift; empty when uncalibrated (a copy)."""
+tqplus_shift(index::TurboQuantIndex) = copy(index.tqplus_shift)
 
-"""Committed TQ+ shift; empty when uncalibrated.
-
-Returns the index's live internal array — treat it as read-only.
-"""
-tqplus_shift(index::TurboQuantIndex) = index.tqplus_shift
-
-"""Committed TQ+ scale; empty when uncalibrated.
-
-Returns the index's live internal array — treat it as read-only.
-"""
-tqplus_scale(index::TurboQuantIndex) = index.tqplus_scale
+"""Committed TQ+ scale; empty when uncalibrated (a copy)."""
+tqplus_scale(index::TurboQuantIndex) = copy(index.tqplus_scale)
 
 """Whether a TQ+ calibration is committed (the idiomatic predicate form)."""
 is_calibrated(index::TurboQuantIndex) = !isempty(index.tqplus_shift)
@@ -314,12 +305,11 @@ is_calibrated(index::TurboQuantIndex) = !isempty(index.tqplus_shift)
     calibration(index) -> Union{Nothing, NamedTuple}
 
 The committed TQ+ calibration as `(shift = …, scale = …)`, or `nothing`
-when the index is uncalibrated. The returned vectors are live internal
-state — treat them as read-only.
+when the index is uncalibrated. The vectors are copies.
 """
 function calibration(index::TurboQuantIndex)
-    is_calibrated(index) ? (shift = index.tqplus_shift, scale = index.tqplus_scale) :
-    nothing
+    is_calibrated(index) ? (shift = copy(index.tqplus_shift),
+                            scale = copy(index.tqplus_scale)) : nothing
 end
 
 """No-op kept for API parity: this port has no search caches to warm."""

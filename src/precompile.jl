@@ -28,7 +28,7 @@ using PrecompileTools: @setup_workload, @compile_workload
         search(idx, Q, 5; mask = trues(64))
         search(idx, X[1, :], 5)
         blocked_codes(idx)
-        from_parts(32, 4, 64, packed_codes(idx), copy(scales(idx)))
+        from_parts(32, 4, 64, packed_codes(idx), scales(idx))
         swap_remove!(idx, 3)
 
         # 3-bit code path
