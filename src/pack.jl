@@ -69,6 +69,16 @@ function move_lane!(blocked::AbstractVector{UInt8}, ng::Int, src::Int, dst::Int)
     nothing
 end
 
+"""Zero lane `lane` across every byte group."""
+function zero_lane!(blocked::AbstractVector{UInt8}, ng::Int, lane::Int)
+    b = lane ÷ BLOCK
+    l = lane % BLOCK
+    @inbounds for g in 0:(ng - 1)
+        blocked[byte_offset(b, g, l, ng)] = 0x00
+    end
+    nothing
+end
+
 """
     extract_codes_lane!(codes, blocked, lane, dim, bits)
 

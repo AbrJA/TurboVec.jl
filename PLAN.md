@@ -67,11 +67,10 @@ Expected diff: ~150 lines in src, ~120 in tests.
   (`fill!(view(codes, lane_begin:lane_begin+ng-1), 0x00)` using the same
   `byte_offset` arithmetic as `move_lane!`). Alternatively — cleaner — always
   zero the whole tail region `(n_new+1):(n_blocks*BLOCK)`.
-- Tests (`test_swap_remove.jl`): the audit repro
-  (n not on a block boundary; `swap_remove!` mid-list; re-`add!` the removed
-  row; assert `==` to a fresh index with identical content and
-  `to_bytes` equality). Also add the block-boundary case (n = 32 → 31) to
-  guarantee the shrink path stays clean.
+- Tests (`test_swap_remove.jl`): same-block-count removal compared to a
+  fresh index built in the resulting slot order (`==` and `to_bytes`
+  equality), for both a mid-list removal and removing the last vector in a
+  block; plus the block-boundary shrink case (n = 33 → 32).
 - Gate: battery + `dev/validate.jl` (encode bytes untouched; only orphaned
   tail bytes change).
 

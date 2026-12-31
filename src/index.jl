@@ -540,14 +540,20 @@ function swap_remove!(index::TurboQuantIndex, slot::Integer)
     (1 <= slot <= index.n) ||
         throw(BoundsError(index, slot))
     last = index.n
+    ng = n_byte_groups(index.dim, index.bit_width)
     if slot != last
-        move_lane!(index.codes, n_byte_groups(index.dim, index.bit_width),
-                   last - 1, slot - 1)
+        move_lane!(index.codes, ng, last - 1, slot - 1)
         index.scales[slot] = index.scales[last]
     end
     pop!(index.scales)
     index.n = last - 1
     index.n_blocks = n_blocks(index.n)
+    oldlen = length(index.codes)
     resize!(index.codes, blocked_len(index.n, index.bit_width, index.dim))
+    if length(index.codes) == oldlen
+        # The block count did not drop, so the orphaned tail lane stayed
+        # inside the buffer: zero it to keep codes canonical.
+        zero_lane!(index.codes, ng, last - 1)
+    end
     last
 end

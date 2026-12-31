@@ -125,13 +125,14 @@ class of drift is pinned.
 ### C4. `swap_remove!` leaves stale tail bytes → `==` and files are history-dependent (`src/index.jl:549–562`)
 
 `resize!` only shrinks `codes` when `n` crosses a 32-vector block boundary.
-When it does not (n and n−1 share `n_blocks`), the just-moved lane's old bytes
-remain in the buffer at indices beyond the new `n`. Consequences, both
-**reproduced empirically** in this audit:
+When it does not (n and n−1 share `n_blocks`), the removed/moved-out lane's
+old bytes remain in the buffer beyond the new `n`. Consequences, reproduced
+empirically in this audit:
 
-- `a == b` is `false` for two indexes holding the identical live vectors,
-  where `b` did `swap_remove!` + re-`add!` (index.jl:385–390 compares raw
-  `codes`).
+- `a == b` is `false` for two indexes with the identical live vectors in the
+  identical slot order, where `b` reached that state via `swap_remove!`
+  (e.g. removing the last vector in a block) and `a` was built directly
+  (index.jl:385–390 compares raw `codes`, including the stale tail lane).
 - `to_bytes(a) != to_bytes(b)`: serialized images become mutation-history
   dependent, which breaks snapshot dedup and reproducibility guarantees.
 
