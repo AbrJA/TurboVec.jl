@@ -245,6 +245,11 @@ const HAS_AVX512BW = _cpu_feature(:JL_X86_avx512f) &&
 # every other architecture takes the scalar path.
 const HAS_NEON = Sys.ARCH === :aarch64
 
+# Whether the host runs a table-shuffle kernel (`vpshufb`/NEON `tbl1`),
+# which reads the 32-entry nibble tables and never the scalar 256-entry
+# combined table. Drives both the scan dispatch and the comb-LUT skip.
+@inline uses_nibble_kernels() = HAS_AVX512BW || HAS_AVX2 || HAS_NEON
+
 const _CAT64_MASK = join(["i32 $i" for i in 0:63], ", ")
 const _BR16X4_MASK = join(["i32 $i" for i in vcat(0:15, 0:15, 0:15, 0:15)], ", ")
 const _LO32_MASK = join(["i32 $i" for i in 0:31], ", ")

@@ -287,9 +287,9 @@ function _prepare_lut(index::TurboQuantIndex, qrow::AbstractVector{Float32},
     end
     lut = build_query_lut(q, index.centroids, bits, dim)
     # The 256-entry combined table per byte group is the scalar kernel's
-    # input only; AVX2/AVX-512 hosts never read it, so they skip building
-    # it entirely (at dim 768 / 4-bit that is ~100 KB per query).
-    comb = (HAS_AVX512BW || HAS_AVX2) ? UInt8[] : _build_comb(lut.table, ng)
+    # input only; hosts with nibble kernels never read it, so they skip
+    # building it entirely (at dim 768 / 4-bit that is ~100 KB per query).
+    comb = uses_nibble_kernels() ? UInt8[] : _build_comb(lut.table, ng)
     PreparedLut(lut.table, comb, lut.scale, lut.bias + bias_corr, ng)
 end
 
