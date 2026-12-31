@@ -37,6 +37,7 @@
     @inferred single_query_parallelizes(n)
     @inferred single_query_parallelizes_masked(n)
     @inferred single_query_parallelizes_masked(n, trues(n))
+    @inferred validation_parallelizes(n)
 
     cidx = TurboQuantIndex(dim, 2)
     @inferred calibrate!(cidx, X)

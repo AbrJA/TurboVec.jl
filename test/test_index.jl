@@ -124,6 +124,51 @@
         @test errq.coord_index == 16
     end
 
+    @testset "parallel input validation" begin
+        chunk = TurboVec.VALIDATE_CHUNK
+        @test !validation_parallelizes(0)
+        @test !validation_parallelizes(chunk)
+        @test validation_parallelizes(chunk + 1)
+
+        # Matrix past one chunk: the row-major first invalid coordinate is
+        # reported deterministically regardless of chunking.
+        n_big, dim = 9000, 16     # 144_000 values > 65_536
+        Xb = ones(Float32, n_big, dim)
+        @test TurboVec._first_invalid_matrix(Xb, dim) === nothing
+        Xb[8000, 3] = NaN32
+        Xb[120, 12] = Inf32
+        bad = TurboVec._first_invalid_matrix(Xb, dim)
+        @test bad === (vector_index = 120, coord_index = 12, value = Inf32)
+        # same row: the smaller column wins even across chunks
+        Xb[120, 4] = 1.0f17
+        bad2 = TurboVec._first_invalid_matrix(Xb, dim)
+        @test bad2 === (vector_index = 120, coord_index = 4, value = 1.0f17)
+        for _ in 1:5
+            @test TurboVec._first_invalid_matrix(Xb, dim) === bad2
+        end
+
+        # flat buffer spanning chunks keeps the first flat index
+        plenty = ones(Float32, chunk * 2 + 128)
+        @test first_invalid_coord(plenty, 32) === nothing
+        plenty[end - 50] = NaN32
+        plenty[end - 5] = Inf32
+        r = first_invalid_coord(plenty, 32)
+        @test r.vector_index == (length(plenty) - 50 - 1) ÷ 32 + 1
+        @test r.coord_index == (length(plenty) - 50 - 1) % 32 + 1
+        @test isnan(r.value)
+
+        # add! reaches the same parallel path and error
+        idx = TurboQuantIndex(16, 4)
+        err = try
+            add!(idx, Xb)
+        catch e
+            e
+        end
+        @test err isa InvalidInputValue
+        @test err.vector_index == 120 && err.coord_index == 4
+        @test err.value == 1.0f17
+    end
+
     @testset "calibration" begin
         rng = MersenneTwister(4)
         dim, n = 48, 300

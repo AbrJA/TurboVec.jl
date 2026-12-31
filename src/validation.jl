@@ -20,6 +20,18 @@ end
 """Largest per-vector renormalization scale that cannot by itself overflow."""
 const MAX_VECTOR_SCALE = 1.0f22
 
+"""Values scanned per worker chunk by the parallel input validation."""
+const VALIDATE_CHUNK = 64 * 1024
+
+"""
+    validation_parallelizes(len) -> Bool
+
+True when validating `len` float values splits into more than one worker
+chunk (`len > VALIDATE_CHUNK`). Mirrors the Rust crate's threshold so
+callers that manage their own thread pools can gate on it.
+"""
+validation_parallelizes(len::Integer) = len > VALIDATE_CHUNK
+
 """Message for the first invalid per-vector scale, or `nothing`."""
 function _scale_error(scales::AbstractVector{Float32})
     @inbounds for (i, s) in enumerate(scales)
@@ -51,16 +63,14 @@ function _calibration_error(shift::AbstractVector{Float32},
     nothing
 end
 
-# First invalid coordinate of an `n × dim` matrix in **row-major**
-# precedence (smallest row, then smallest column), scanning column-first
-# so the inner loop walks contiguous memory. Equivalent to a row-major
-# scan, without the cache-hostile `n`-element stride.
-function _first_invalid_matrix(X::AbstractMatrix{Float32}, dim::Int)
-    n = size(X, 1)
+# Lexicographically smallest invalid `(row, col, value)` over columns
+# `dlo:dhi` of an `n × dim` column-major matrix, or
+# `(typemax(Int), 0, 0.0f0)` when the range is clean.
+function _first_invalid_columns(X::AbstractMatrix{Float32}, n::Int, dlo::Int, dhi::Int)
     best_i = typemax(Int)
     best_d = 0
     best_x = 0.0f0
-    @inbounds for d in 1:dim
+    @inbounds for d in dlo:dhi
         for i in 1:min(n, best_i - 1)
             x = X[i, d]
             if !(abs(x) < MAX_INPUT_MAGNITUDE)
@@ -71,7 +81,86 @@ function _first_invalid_matrix(X::AbstractMatrix{Float32}, dim::Int)
             end
         end
     end
-    best_d == 0 ? nothing : (vector_index = best_i, coord_index = best_d, value = best_x)
+    (best_i, best_d, best_x)
+end
+
+# First invalid coordinate of an `n × dim` matrix in **row-major**
+# precedence (smallest row, then smallest column), scanning column-first
+# so the inner loop walks contiguous memory. Equivalent to a row-major
+# scan, without the cache-hostile `n`-element stride. Large inputs split
+# into column chunks across workers and reduce by the same precedence.
+function _first_invalid_matrix(X::AbstractMatrix{Float32}, dim::Int)
+    n = size(X, 1)
+    n == 0 && return nothing
+    len = n * dim
+    if validation_parallelizes(len) && Threads.nthreads() > 1 && dim > 1
+        cols_per_chunk = max(fld(VALIDATE_CHUNK, n), 1)
+        nchunks = cld(dim, cols_per_chunk)
+        best_i = fill(typemax(Int), nchunks)
+        best_d = zeros(Int, nchunks)
+        best_x = zeros(Float32, nchunks)
+        _parallel_for(nchunks) do clo, chi
+            for c in (clo - 1):(chi - 1)
+                dlo = c * cols_per_chunk + 1
+                dhi = min(dlo + cols_per_chunk - 1, dim)
+                i, d, x = _first_invalid_columns(X, n, dlo, dhi)
+                best_i[c + 1] = i
+                best_d[c + 1] = d
+                best_x[c + 1] = x
+            end
+        end
+        gi = typemax(Int)
+        gd = 0
+        gx = 0.0f0
+        @inbounds for c in 1:nchunks
+            i = best_i[c]
+            d = best_d[c]
+            if d != 0 && (i < gi || (i == gi && d < gd))
+                gi = i
+                gd = d
+                gx = best_x[c]
+            end
+        end
+        return gd == 0 ? nothing : (vector_index = gi, coord_index = gd, value = gx)
+    end
+    i, d, x = _first_invalid_columns(X, n, 1, dim)
+    d == 0 ? nothing : (vector_index = i, coord_index = d, value = x)
+end
+
+# First invalid flat index in a buffer, or `0` when clean. Past one
+# chunk the scan splits into fixed chunks and reduces by minimum index,
+# so the result is identical to a left-to-right scan.
+function _first_invalid_flat(values::AbstractVector{Float32}, max_magnitude::Float32)
+    len = length(values)
+    if validation_parallelizes(len) && Threads.nthreads() > 1
+        nchunks = cld(len, VALIDATE_CHUNK)
+        hits = zeros(Int, nchunks)
+        _parallel_for(nchunks) do clo, chi
+            for c in (clo - 1):(chi - 1)
+                lo = c * VALIDATE_CHUNK + 1
+                hi = min(lo + VALIDATE_CHUNK - 1, len)
+                @inbounds for i in lo:hi
+                    if !(abs(values[i]) < max_magnitude)
+                        hits[c + 1] = i
+                        break
+                    end
+                end
+            end
+        end
+        first_idx = 0
+        @inbounds for h in hits
+            if h != 0 && (first_idx == 0 || h < first_idx)
+                first_idx = h
+            end
+        end
+        return first_idx
+    end
+    @inbounds for (i, x) in enumerate(values)
+        if !(abs(x) < max_magnitude)
+            return i
+        end
+    end
+    0
 end
 
 """
@@ -89,12 +178,9 @@ function first_invalid_coord(values::AbstractVector{Float32}, dim::Integer;
     dim > 0 || throw(ArgumentError("dim must be positive, got $dim"))
     length(values) % dim == 0 ||
         throw(ArgumentError("values length $(length(values)) is not a multiple of dim $dim"))
-    @inbounds for (i, x) in enumerate(values)
-        if !(abs(x) < max_magnitude)
-            vi = (i - 1) ÷ dim + 1
-            ci = (i - 1) % dim + 1
-            return (vector_index = vi, coord_index = ci, value = x)
-        end
-    end
-    nothing
+    i = _first_invalid_flat(values, max_magnitude)
+    i == 0 && return nothing
+    vi = (i - 1) ÷ dim + 1
+    ci = (i - 1) % dim + 1
+    (vector_index = vi, coord_index = ci, value = values[i])
 end
