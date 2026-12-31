@@ -12,8 +12,12 @@ gates. Terms:
 S3–S5) in `535f135`/`b9cc895`/`ddaec59` (S2 assessed and rejected below).
 Phase 2 landed: S6 batch LUT workspace + two-pass LUT build (`e87c895`),
 S7 tuple sort (`99639ab`), `haskey`/`delete!` sugar (`a30599d`), and local
-1.0.0 release prep (version bump, CHANGELOG, docs). All verified with the
-full suite (1785 assertions), bounds/depwarn hardening, JET, formatter,
+1.0.0 release prep. Phase E (Rust 1.1.2 alignment) landed: cross-validation
+pins moved to `turbovec = "=1.1.2"` with unchanged golden bytes; Rust #554
+masked worker gate (`single_query_parallelizes_masked`); parallel input
+validation (`validation_parallelizes`); opt-in staged search (`staged =
+true`, `src/staged.jl`) with exact rescore and the 1.1.2 shortlist widths.
+All verified with the full suite, bounds/depwarn hardening, JET, formatter,
 Aqua, and `dev/validate.jl`. Remaining external step: push, confirm all CI
 jobs green, register with General, then switch the README install line to
 `Pkg.add("TurboVec")` (not done here because the package is not registered
@@ -231,3 +235,41 @@ precompile workload would silently stop running for default users (first
 - `Pkg.test()` (all 4 variants) + `dev/validate.jl` + formatter/JET/Aqua
   green locally and on CI (incl. native aarch64).
 - `v1.0.0` registered, README points at the registry, changelog updated.
+
+---
+
+## Phase E — Rust 1.1.2 alignment (audit follow-up)
+
+The Rust checkout (`/home/ajaimes/Documents/GitHub/Rust/turbovec`) moved
+from the port's 1.0.0 base to **1.1.2**: staged bit-plane search became
+default at 2 and 4 bits (approximate ids, exact scores), the v8 container
+stores planes, masked single-query splitting counts allowed blocks, and
+2-bit/VNNI/i8mm kernels were added. Decisions and status:
+
+* **Rust checkout**: local `main` kept intact; `rust-upstream` branch
+  tracks `origin/main` (`c3b043b`, 1.1.2).
+* **Cross-validation**: `dev/tvref` + `dev/tvbench` pins bumped to
+  `=1.1.2`; regenerated `dev/out` is byte-identical and `dev/validate.jl`
+  prints `ALL OK` on the classic path.
+* **Ported (results-preserving)**: `single_query_parallelizes_masked`
+  plus the allowed-blocks worker gate (#554); `validation_parallelizes`
+  and chunked parallel validation; the staged shortlist sizes from 1.1.2.
+* **Ported (opt-in)**: `search(...; staged = true)` — a sign-plane
+  prefilter (`src/staged.jl`) using the existing nibble kernels, followed
+  by block-kernel exact rescoring. Scores are bit-identical to the
+  exhaustive scan; ids approximate; falls back below 32,768 allowed slots,
+  at 3-bit, or when the shortlist cannot narrow. Default stays
+  exhaustive (`staged = false`) to preserve the exactness contract.
+  Divergences from Rust 1.1.2's staged path (documented in
+  `docs/src/reference.md`): two stages (no intermediate low-plane
+  ranking), no AVX-512 VNNI/VBMI/GFNI or ARM dotprod/i8mm kernels (so no
+  CPU-feature gate), and no planes persistence in the file format.
+* **Not ported (deliberately)**: incremental `sync` (P1-1, own design
+  deferred to a later cycle), v8 container / `convert` (single native
+  format policy), VNNI/i8mm/GFNI kernels and vector-major/vm8 layouts,
+  warning hooks / mask-skip telemetry, Python bindings.
+
+Measured (i7-9800X, `-t 4`, k=10, 4-bit): staged vs exhaustive single
+query 1.31 vs 2.13 ms at 100k × 768, 1.08 vs 1.31 ms at 65k × 768; the
+gate avoids staged where it does not pay (small indexes, large k, small
+dimension).

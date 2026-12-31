@@ -6,6 +6,38 @@ All notable changes to TurboVec.jl are documented here. The format follows
 calibration and rotation are part of the file format, any change to them is a
 breaking change.
 
+## [1.1.0] - 2026-12-31
+
+Aligned with the Rust crate's 1.1.2 feature set (cross-validation pins
+moved from `=1.0.0` to `=1.1.2`; the golden encode bytes and exhaustive
+search results are unchanged).
+
+### Added
+- Opt-in staged search: `search(...; staged = true)` on 2- and 4-bit
+  indexes with at least 32,768 allowed slots scans a cached sign plane
+  first for a shortlist (`max(384, 16k)` at 2 bits; `max(256, 20k)` /
+  `max(256, 16k)` from `k = 64` at 4 bits, the Rust 1.1.2 widths) and
+  rescores it with the classic kernels. Returned scores are bit-identical
+  to the exhaustive scan's; the returned set of slots is approximate.
+  Falls back to exhaustive for 3-bit, below the gate, or when the
+  shortlist cannot narrow. `staged = false` (default) stays exhaustive.
+  The sign-plane cache is invalidated by every mutation, and calibrated
+  indexes use the Rust 1.1.2 sign-query centring.
+- `single_query_parallelizes_masked(n_vectors, mask = nothing)`: the
+  masked single-query pool predicate; selective masks now stay on the
+  calling thread (only blocks the mask leaves allowed are counted), as in
+  Rust #554.
+- `validation_parallelizes(len)`: whether input validation splits into
+  worker chunks; large `add!`/`search` validation now runs in parallel
+  chunks and reports the same first row-major invalid coordinate.
+
+### Changed
+- `dev/tvref` and `dev/tvbench` pin `turbovec = "=1.1.2"`; regenerated
+  golden bytes are unchanged and `dev/validate.jl` reports `ALL OK`.
+- `search` docstrings, guide and reference describe the staged route and
+  the updated not-ported list (Rust 1.1's VNNI/i8mm kernels and
+  vector-major/vm8 layouts, the v8 container and `sync` remain unported).
+
 ## [1.0.0] - 2026-12-31
 
 ### Added

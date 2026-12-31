@@ -35,6 +35,20 @@ scores, slots = search(index, Q, 10; mask = mask)
 scores, ids = search(idmap, Q, 10; allowlist = allowed_ids)
 ```
 
+## Staged search (opt-in)
+
+`search(index, Q, k; staged = true)` uses a sign-plane prefilter on 2- and 4-bit indexes
+with at least 32,768 allowed slots: a one-bit-per-coordinate sign plane of the codes is
+scanned first (a quarter of the 4-bit code bytes, half of the 2-bit bytes) to keep the best
+`max(384, 16k)` (2-bit) or `max(256, 20k)` / `max(256, 16k)` for `k >= 64` (4-bit)
+candidates, which are then rescored with the classic kernels. Returned scores are
+bit-identical to the exhaustive scan's; the set of returned slots is approximate (a vector
+outside the shortlist cannot come back). It closely tracks the exhaustive scan on
+structured embeddings and differs more on structureless data. It falls back to the
+exhaustive scan for bit width 3, below the size gate, or when the shortlist cannot narrow.
+The default `staged = false` is the exact exhaustive scan. The sign plane is cached on the
+index and invalidated by every mutation.
+
 ## Input validation
 
 Invalid input (NaN, ±Inf, `|x| ≥ 1e16`) is rejected with typed errors; the zero vector is
@@ -65,7 +79,9 @@ julia -t auto
 ```
 
 Inside a multi-threaded run, a single query splits its block range across workers; a batch of
-queries is scored two queries per code pass. No thread-count configuration leaks into
+queries is scored two queries per code pass (staged searches parallelize per query). A
+selective mask counts only the blocks it leaves allowed, so a sparse mask stays on the
+calling thread instead of paying the pool handoff. No thread-count configuration leaks into
 results: every row's score is computed by a fixed accumulation order, so results are
 bit-identical regardless of the number of threads.
 

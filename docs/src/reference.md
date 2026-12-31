@@ -7,7 +7,7 @@
 | `TurboQuantIndex(dim, bits)` | Eager index (`bits ∈ {2,3,4}`, `dim` a positive multiple of 8) |
 | `TurboQuantIndex(bits)` | Lazy index; dim inferred on first non-empty `add!` |
 | `add!(index, X)` | Append `n × dim` `Float32` vectors |
-| `search(index, Q, k; mask = nothing)` | `k` nearest slots: `(scores, indices)` `nq × k_eff` |
+| `search(index, Q, k; mask = nothing, staged = false)` | `k` nearest slots: `(scores, indices)` `nq × k_eff` (`staged = true` opts into the sign-plane shortlist) |
 | `calibrate!(index, sample)` | Fit TQ+ from a `rows × dim` sample; re-encodes stored rows |
 | `calibration_state(index)` | `:uncalibrated` or `:calibrated` |
 | `is_calibrated(index)` / `calibration(index)` | Predicate / `(; shift, scale)` or `nothing` |
@@ -15,7 +15,7 @@
 | `swap_remove!(index, slot)` | O(1) positional removal (returns moved-from slot) |
 | `IdMapIndex(dim, bits)` | Stable-id wrapper |
 | `add_with_ids!(index, X, ids)` | Add with `UInt64` external ids |
-| `search(index, Q, k; allowlist = ids)` | Search restricted to external ids |
+| `search(index, Q, k; allowlist = ids, staged = false)` | Search restricted to external ids |
 | `remove!(index, id)` | Remove by id, returns `Bool` |
 | `contains_id(index, id)` | Id membership (`id in index`) |
 | `write_index` / `load_index` | Persist / load `TurboQuantIndex` (path or `IO`) |
@@ -30,6 +30,8 @@
 | `is_packed_ready` / `is_slots_ready` | Layout-state probes (always `true` here) |
 | `is_addable(index, ids)` | Whether an id batch is addable |
 | `first_invalid_coord(values, dim)` | First invalid coordinate (1-based) |
+| `single_query_parallelizes(n)` / `single_query_parallelizes_masked(n, mask)` | Single-query block-parallel gate (masked counts allowed blocks) |
+| `validation_parallelizes(len)` | Whether input validation splits into worker chunks |
 | `MIN_INPUT_NORM`, `MIN_CALIBRATION_ROWS`, `RECOMMENDED_CALIBRATION_ROWS` | Constants |
 | `prepare(index)` | No-op; kept for API parity |
 
@@ -64,16 +66,18 @@ The port leans on Julia's own protocol rather than a bespoke API:
 
 ## Not ported from the Rust crate
 
-* v7 incremental `sync()` (append-only delta journaling) and its crash-consistency
-  machinery; this port writes whole snapshots atomically (`write`/`load`/`to_bytes`/
-  `from_bytes` are all present);
-* the `.tv`/`.tvim` v2-v7 readers and `convert` tooling (this port has a single native format
-  version);
-* the AVX-512 VNNI/`vpermb` and NEON SDOT/SMMLA/i8mm kernel families and the two-stage
-  "planes" shortlist (Rust's planes pass is approximate — a 12.8×k sign-plane shortlist
-  rescored at 2×k, tuned to a ~99.9% miss target — so it trades result-identity for speed).
-  AVX-512BW, AVX2 `vpshufb`, and aarch64 NEON `tbl` kernels are ported (`src/simd.jl`) with a
-  bit-identical portable scalar fallback;
+* incremental `sync()` (the Rust v7/v8 delta journal and its crash-consistency protocol);
+  this port writes whole snapshots atomically (`write`/`load`/`to_bytes`/`from_bytes` are
+  all present);
+* the `.tv`/`.tvim` v5–v8 readers and the `convert` tooling (this port has a single native
+  format version);
+* the Rust 1.1 staged search as the **default** (its approximate-id behaviour is opt-in
+  here via `staged = true`, so the exhaustive scan stays the default contract),
+  intermediate low-plane ranking stages, the AVX-512 VNNI/`vpermb`/GFNI and NEON
+  SDOT/SMMLA/i8mm kernel families, and the vector-major / `vm8` / planes in-memory layouts
+  those kernels read. AVX-512BW, AVX2 `vpshufb`, and aarch64 NEON `tbl` kernels are ported
+  (`src/simd.jl`) with a bit-identical portable scalar fallback, and the opt-in staged route
+  reuses them for its sign-plane scan (`src/staged.jl`);
 * warning hooks and the mask-skip telemetry counter;
 * the `try_*` `Result` forms — Julia raises typed exceptions instead (the error surface is
   otherwise mirrored);

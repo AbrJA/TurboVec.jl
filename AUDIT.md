@@ -13,6 +13,11 @@ cross-validation), targeted `Base.return_types` / `code_warntype` probes,
 **Rating: 8.5/10 — production-ready for its stated scope, with four
 data-safety / portability fixes owed before a 1.0.**
 
+> **Rust 1.1.2 follow-up:** the Rust reference advanced past the port's
+> 1.0.0 base; the alignment (cross-validation pins, masked worker gate,
+> parallel validation, opt-in staged search) is tracked in `PLAN.md`
+> Phase E and `CHANGELOG.md` 1.1.0.
+>
 > **Resolution status (post-audit):** C1–C5, S1, and S3–S7 are implemented and
 > verified; S2 was assessed and rejected on evidence (see §3). The plan and
 > measurements live in `PLAN.md`; CHANGELOG 1.0.0 lists the user-visible
