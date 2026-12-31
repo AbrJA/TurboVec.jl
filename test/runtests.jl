@@ -28,6 +28,7 @@ include("test_calibration_bounds.jl")
 include("test_crate_api.jl")
 include("test_api_parity.jl")
 include("test_interface.jl")
+include("test_type_stability.jl")
 include("test_qa.jl")
 include("test_recall.jl")
 
