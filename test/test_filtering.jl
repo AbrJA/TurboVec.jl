@@ -122,4 +122,49 @@
         @test remove!(m, ids[9])
         @test_throws UnknownId search(m, Q, 3; allowlist = allowed)
     end
+
+    @testset "masked single-query worker gate" begin
+        # unmasked rule matches single_query_parallelizes at the boundary
+        @test single_query_parallelizes_masked(32_737)
+        @test !single_query_parallelizes_masked(32_736)
+        @test single_query_parallelizes_masked(32_737, nothing) ==
+              single_query_parallelizes(32_737)
+
+        # predicate agrees with the packed-mask block count the scan uses
+        for nn in (100, 40_000), density in (0.0, 0.001, 0.01, 0.1, 0.5, 1.0)
+            m = rand(rng, nn) .< density
+            allowed = TurboVec._allowed_blocks(TurboVec.pack_mask(m),
+                                               TurboVec.n_blocks(nn))
+            @test single_query_parallelizes_masked(nn, m) ==
+                  (allowed >= TurboVec.SINGLE_QUERY_PARALLEL_MIN_BLOCKS)
+        end
+        @test_throws MaskLengthMismatch single_query_parallelizes_masked(16, trues(15))
+        @test_throws ArgumentError single_query_parallelizes_masked(-1)
+
+        # Past the gate: a selective mask runs inline and a dense mask runs
+        # pooled; both return exactly the allowed top-k.
+        n_idx = 32_740
+        Xb = rand_rows(rng, n_idx, 32)
+        ib = TurboQuantIndex(32, 4)
+        add!(ib, Xb)
+        q = Xb[n_idx, :]
+        m_sel = falses(n_idx)
+        m_sel[1:100] .= true
+        m_dense = trues(n_idx)
+        m_dense[1:30] .= false
+        @test !single_query_parallelizes_masked(n_idx, m_sel)
+        @test single_query_parallelizes_masked(n_idx, m_dense)
+
+        ib_first = TurboQuantIndex(32, 4)
+        add!(ib_first, Xb[1:100, :])
+        s_sel, i_sel = search(ib, q, 5; mask = m_sel)
+        s_first, i_first = search(ib_first, q, 5)
+        @test s_sel == s_first && i_sel == i_first
+
+        ib_rest = TurboQuantIndex(32, 4)
+        add!(ib_rest, Xb[31:n_idx, :])
+        s_dense, i_dense = search(ib, q, 5; mask = m_dense)
+        s_rest, i_rest = search(ib_rest, q, 5)
+        @test s_dense == s_rest && i_dense == i_rest .+ 30
+    end
 end

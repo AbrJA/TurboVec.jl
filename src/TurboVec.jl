@@ -28,7 +28,7 @@ export from_parts, packed_codes, prepare, dim_opt, bit_width, scales,
        tqplus_shift, tqplus_scale, contains_id, external_ids, is_lazy
 export blocked_codes, codebook_for_write, serialized_len, is_packed_ready,
        is_slots_ready, is_addable, first_invalid_coord, is_calibrated, calibration,
-       single_query_parallelizes
+       single_query_parallelizes, single_query_parallelizes_masked
 export MIN_INPUT_NORM, MIN_CALIBRATION_ROWS, RECOMMENDED_CALIBRATION_ROWS
 export TurboVecError, BitWidthOutOfRange, DimNotPositiveMultipleOf8, DimTooLarge,
        ZeroDim, DimMismatch, InvalidInputValue,

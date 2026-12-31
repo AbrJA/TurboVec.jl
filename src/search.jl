@@ -39,6 +39,22 @@ end
     @inbounds ((mask[(base_vec >> 6) + 1] >> (base_vec & 63)) & 0xFFFF_FFFF) != 0x0
 end
 
+"""Blocks a packed mask leaves with at least one allowed slot (every block
+without a mask). One mask word covers two 32-vector blocks; each half-word
+is tested once, as in the scan's own block skip."""
+@inline function _allowed_blocks(mask::Nothing, n_blocks::Int)
+    n_blocks
+end
+
+function _allowed_blocks(mask::Vector{UInt64}, n_blocks::Int)
+    count = 0
+    @inbounds for w in mask
+        count += (w & 0xFFFF_FFFF) != 0
+        count += (w >> 32) != 0
+    end
+    min(count, n_blocks)
+end
+
 """Pack a one-bool-per-slot mask into the little-endian bitset the scan reads."""
 function pack_mask(mask::AbstractVector{Bool})
     n = length(mask)
@@ -380,13 +396,54 @@ function single_query_parallelizes(n_vectors::Integer)
     n_blocks(Int(n_vectors)) >= SINGLE_QUERY_PARALLEL_MIN_BLOCKS
 end
 
+"""
+    single_query_parallelizes_masked(n_vectors, mask = nothing) -> Bool
+
+Whether a masked single-query search over `n_vectors` vectors splits its
+block range across worker tasks. Like [`single_query_parallelizes`](@ref)
+but counts only the 32-vector blocks the `mask` leaves with at least one
+allowed slot: a selective mask leaves a scan that is cheap to run serially,
+so it stays on the calling thread whatever the index size, while a dense
+mask keeps the parallel scan. `mask === nothing` is the unmasked rule.
+"""
+function single_query_parallelizes_masked(n_vectors::Integer,
+                                          mask::Union{Nothing,
+                                                      AbstractVector{Bool}} = nothing)
+    n = Int(n_vectors)
+    n >= 0 || throw(ArgumentError("n_vectors must be nonnegative, got $n_vectors"))
+    nb = n_blocks(n)
+    mask === nothing && return nb >= SINGLE_QUERY_PARALLEL_MIN_BLOCKS
+    length(mask) == n || throw(MaskLengthMismatch(n, length(mask)))
+    allowed = 0
+    @inbounds begin
+        i = 1
+        while i <= n
+            stop = min(i + BLOCK - 1, n)
+            block_allows = false
+            for j in i:stop
+                if mask[j]
+                    block_allows = true
+                    break
+                end
+            end
+            allowed += block_allows
+            i = stop + 1
+        end
+    end
+    allowed >= SINGLE_QUERY_PARALLEL_MIN_BLOCKS
+end
+
 function _collect_one!(index::TurboQuantIndex, prep::PreparedLut, k::Int,
                        block_parallel::Bool,
                        mask::Union{Nothing,Vector{UInt64}},
                        out::Vector{Float32})
     ctx = ScanCtx(index)
     topk = TopK(k)
-    if block_parallel && Threads.nthreads() > 1 && single_query_parallelizes(index.n)
+    # A selective mask leaves few blocks to visit: keep the scan on the
+    # calling thread rather than paying the pool handoff.
+    allowed = _allowed_blocks(mask, index.n_blocks)
+    if block_parallel && Threads.nthreads() > 1 &&
+       allowed >= SINGLE_QUERY_PARALLEL_MIN_BLOCKS
         nt = min(Threads.nthreads(), index.n_blocks)
         stride = cld(index.n_blocks, nt)
         results = [TopK(k) for _ in 1:nt]
