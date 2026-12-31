@@ -194,16 +194,16 @@ regression. Add `test/test_type_stability.jl`:
 end
 ```
 
-### S2. PrecompileTools should be a weak dep + extension
+### S2. PrecompileTools as a weak dep — assessed and rejected
 
-`PrecompileTools` sits in `[deps]` (Project.toml:7) but is only needed during
-precompilation. Move it to `[weakdeps]` + `[extensions]`
-(`TurboVecPrecompileExt = ["PrecompileTools"]`), with `src/precompile.jl`
-included from the extension and `push!(LOAD_PATH…)`-free `using` at the top.
-Floor is 1.13, so extensions are fully supported. Result: **zero runtime
-dependencies** — currently the package silently drags PrecompileTools into
-every user project. CI's Aqua `project_extras` check will validate the
-move itself.
+The audit initially suggested moving `PrecompileTools` (Project.toml:7) to
+`[weakdeps]` + `[extensions]` for zero runtime deps. **Empirically rejected:**
+a fresh environment that only adds the package records the weakdep metadata
+in its manifest but does not install `PrecompileTools`, so the extension
+never loads and the precompile workload silently never runs — regressing the
+first-call TTFX (`add!` ~0.2 s → ~1.6 s) that the workload exists to fix.
+`PrecompileTools` is a tiny, standard Julia dependency; keeping it in `[deps]`
+is the right trade-off. No change.
 
 ### S3. Sixfold duplication of the `@sync`/`@spawn` worker-pool pattern
 

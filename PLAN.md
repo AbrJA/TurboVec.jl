@@ -9,9 +9,10 @@ gates. Terms:
 - **P2** — polish and growth; after 1.0 or opportunistically.
 
 **Status:** Phase 0 (C1–C5) has landed in commits `b529db4..7a41c43`
-(+ formatter follow-up). All five items verified with the full suite,
-bounds/depwarn hardening run, JET, formatter, Aqua, and `dev/validate.jl`.
-Phases 1–2 remain open.
+(+ formatter follow-up). Phase 1 (S1, S3–S5) has landed in `535f135` and
+`b9cc895`; S2 is assessed and rejected per the note below. All verified
+with the full suite, bounds/depwarn hardening run, JET, formatter, Aqua,
+and `dev/validate.jl`. Phase 2 remains open.
 
 Every batch ends with the full verification battery from `AGENTS.md`:
 
@@ -121,22 +122,13 @@ New `test/test_type_stability.jl`, included after `test_interface.jl` in
 - Keep `@allocated` asserts inside `@testset` and generous; they run on CI
   with varying GC state.
 
-### 1.2 PrecompileTools weakdep — S2
+### 1.2 PrecompileTools weakdep — S2 (assessed and rejected)
 
-- `Project.toml`: remove from `[deps]`; add
-  ```toml
-  [weakdeps]
-  PrecompileTools = "aea7be01-6a6a-4083-8856-8a6e6704d82a"
-  [extensions]
-  TurboVecPrecompileExt = "PrecompileTools"
-  ```
-- New `ext/TurboVecPrecompileExt.jl`: `module TurboVecPrecompileExt; using
-  TurboVec, PrecompileTools; include("../src/precompile.jl"); end`.
-- Delete `include("precompile.jl")` from `src/TurboVec.jl` (its `using
-  PrecompileTools` there is the whole reasons it lived in deps).
-- Aqua's `project_extras` will flag any mismatch — CI is the checker.
-- Verify TTFX: `julia --project=. -e 'using TurboVec'` then time the first
-  `add!`/`search` (per AGENTS.md, cached ~0.1 s / ~0.2 s / ~0 ms).
+Verified empirically with a minimal weakdep package: `Pkg.develop` into a
+fresh environment records only `[weakdeps]` metadata in the manifest; the
+weak dependency is **not installed**, so the extension never loads and the
+precompile workload would silently stop running for default users (first
+`add!` regresses from ~0.2 s to ~1.6 s). Keep `PrecompileTools` in `[deps]`.
 
 ### 1.3 Single worker-pool helper — S3
 

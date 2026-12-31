@@ -249,13 +249,22 @@ end
 """Re-encode every stored row under `new_shift`/`new_scale`."""
 function _reencode_stored_rows!(index::TurboQuantIndex, new_shift::Vector{Float32},
                                 new_scale::Vector{Float32})
+    ctx = EncodeCtx(index, new_shift, new_scale)
+    if isempty(index.tqplus_shift)
+        _reencode_rows!(index, ctx, Float32[], Float32[], Val(false))
+    else
+        _reencode_rows!(index, ctx, index.tqplus_shift,
+                        1.0f0 ./ index.tqplus_scale, Val(true))
+    end
+    nothing
+end
+
+function _reencode_rows!(index::TurboQuantIndex, ctx::EncodeCtx,
+                         old_shift::Vector{Float32}, old_inv::Vector{Float32},
+                         ::Val{CAL}) where {CAL}
     dim = index.dim
     bits = index.bit_width
     n = index.n
-    calibrated_old = !isempty(index.tqplus_shift)
-    old_shift = calibrated_old ? index.tqplus_shift : nothing
-    old_inv = calibrated_old ? (1.0f0 ./ index.tqplus_scale) : nothing
-    ctx = EncodeCtx(index, new_shift, new_scale)
     _parallel_for(n) do lo, hi
         codes = Vector{UInt8}(undef, dim)
         recon = Vector{Float32}(undef, dim)
@@ -264,9 +273,8 @@ function _reencode_stored_rows!(index::TurboQuantIndex, new_shift::Vector{Float3
             sumsq = 0.0
             @inbounds for d in 1:dim
                 code = Int(codes[d])
-                x = calibrated_old ?
-                    (index.centroids[code + 1] * old_inv[d] - old_shift[d]) :
-                    (index.centroids[code + 1] * 1.0f0 - 0.0f0)
+                c = index.centroids[code + 1]
+                x = CAL ? (c * old_inv[d] - old_shift[d]) : (c * 1.0f0 - 0.0f0)
                 recon[d] = x
                 xf = Float64(x)
                 sumsq += xf * xf
