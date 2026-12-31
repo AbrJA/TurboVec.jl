@@ -5,7 +5,7 @@ how the fidelity and performance numbers in the docs are produced.
 
 ## Rust cross-validation
 
-* `tvref/` — small Rust program pinned to crates.io `turbovec = "=1.0.0"`.
+* `tvref/` — small Rust program pinned to crates.io `turbovec = "=1.1.2"`.
   `(cd tvref && cargo run --release)` regenerates `out/` from the
   published crate. Change the pin only deliberately.
 * `validate.jl` — `julia --project=. dev/validate.jl` checks encode

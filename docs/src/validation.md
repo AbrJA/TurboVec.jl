@@ -91,7 +91,7 @@ core count.
 of the package):
 
 * `dev/tvref/` — Rust reference dumper; `cargo run --release` regenerates `dev/out/` from
-  the published `turbovec = "=1.0.0"` crate.
+  the published `turbovec = "=1.1.2"` crate.
 * `dev/validate.jl` — compares this implementation with that reference: rotation streams,
   codebooks and packed codes bit-identical; 100% top-k set overlap; aligned scores within
   ~1e-6.
