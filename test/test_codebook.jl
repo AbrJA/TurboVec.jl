@@ -16,6 +16,17 @@
     b2, c2 = codebook(4, 768)
     @test b1 == b2 && c1 == c2
 
+    # returned arrays are copies: mutating them cannot poison the memo or
+    # any index built from the codebook
+    canon_b, canon_c = codebook(4, 768)
+    grabbed_b, grabbed_c = codebook(4, 768)
+    grabbed_b[1] = -99.0f0
+    grabbed_c[1] = -99.0f0
+    fresh_b, fresh_c = codebook(4, 768)
+    @test fresh_b == canon_b && fresh_c == canon_c
+    idx = TurboQuantIndex(768, 4)
+    @test idx.boundaries == canon_b && idx.centroids == canon_c
+
     @test_throws ArgumentError codebook(1, 768)
     @test_throws ArgumentError codebook(5, 768)
     @test_throws ArgumentError codebook(2, 0)

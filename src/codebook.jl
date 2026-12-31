@@ -168,7 +168,8 @@ const CODEBOOK_LOCK = ReentrantLock()
     codebook(bits, dim) -> (; boundaries, centroids)
 
 The canonical Lloyd-Max codebook for `bits ∈ {2,3,4}` and a positive
-multiple-of-8 `dim`. Memoized per `(bits, dim)`.
+multiple-of-8 `dim`. Memoized per `(bits, dim)`; returns fresh copies so
+callers cannot mutate the shared source.
 """
 function codebook(bits::Int, dim::Int)
     (bits >= 2 && bits <= 4) ||
@@ -177,7 +178,7 @@ function codebook(bits::Int, dim::Int)
         throw(ArgumentError("dim must be a positive multiple of 8, got $dim"))
     dim <= MAX_DIM || throw(ArgumentError("dim must be <= $MAX_DIM (MAX_DIM), got $dim"))
     lock(CODEBOOK_LOCK)
-    try
+    memo = try
         get!(CODEBOOK_MEMO, (bits, dim)) do
             boundaries, centroids = lloyd_max(bits, dim, 200, 1.0e-12)
             (boundaries = boundaries, centroids = centroids)
@@ -185,4 +186,5 @@ function codebook(bits::Int, dim::Int)
     finally
         unlock(CODEBOOK_LOCK)
     end
+    (boundaries = copy(memo.boundaries), centroids = copy(memo.centroids))
 end
