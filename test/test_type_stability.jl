@@ -49,6 +49,7 @@
     @inferred search(m, Q, 5; allowlist = ids[1:3])
     @inferred search(m, q, 5)
     @inferred contains_id(m, ids[1])
+    @inferred haskey(m, ids[1])
     @inferred is_addable(m, UInt64[10_000])
     @inferred remove!(m, ids[1])
     @inferred external_ids(m)
@@ -83,4 +84,15 @@ end
     @test (@allocated add!(TurboQuantIndex(dim, 4), X)) < 200_000
     @test (@allocated packed_codes(idx)) < 100_000
     @test (@allocated to_bytes(idx)) < 200_000
+
+    # Batch search reuses per-worker LUT scratch: an 8-query batch at
+    # dim 768 costs far less than 8 independent per-query LUT builds
+    # (which measured ~610 KB before the workspace).
+    rng2 = MersenneTwister(0x75AD)
+    big = TurboQuantIndex(768, 4)
+    add!(big, rand_rows(rng2, 256, 768))
+    Q8 = rand_rows(rng2, 8, 768)
+    search(big, Q8, 10)
+    search(big, Q8, 10)
+    @test (@allocated search(big, Q8, 10)) < 300_000
 end

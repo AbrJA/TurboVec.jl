@@ -60,6 +60,9 @@ end
 """Idiomatic membership: `id in index`."""
 Base.in(id::Integer, index::IdMapIndex) = contains_id(index, id)
 
+"""Dictionary-style membership: `haskey(index, id)` (same as `id in index`)."""
+Base.haskey(index::IdMapIndex, id::Integer) = contains_id(index, id)
+
 """Iterate the external ids in slot order."""
 function Base.iterate(index::IdMapIndex, state::Int = 1)
     state > length(index) ? nothing : (index.slot_to_id[state], state + 1)
@@ -217,6 +220,17 @@ function remove!(index::IdMapIndex, id::Integer)
     end
     pop!(index.slot_to_id)
     true
+end
+
+"""
+    delete!(index, id) -> index
+
+Dictionary-style alias for [`remove!`](@ref): removes the vector with
+external `id` when present and returns the index.
+"""
+function Base.delete!(index::IdMapIndex, id::Integer)
+    remove!(index, id)
+    index
 end
 
 """

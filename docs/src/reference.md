@@ -38,8 +38,9 @@
 The port leans on Julia's own protocol rather than a bespoke API:
 
 * **Collections**: `length`, `isempty`, `size(idx) == (n, dim)`, `copy`, `empty!`, and a
-  compact `show`. `IdMapIndex` also supports `id in index`, iteration
-  (`for id in index`) and `keys(index)`.
+  compact `show`. `IdMapIndex` also supports `id in index`, `haskey(index, id)`,
+  iteration (`for id in index`), `keys(index)` and the `delete!(index, id)` alias for
+  `remove!` (which returns the index, per Base convention).
 * **Booleans**: predicates are named `is*` — `is_calibrated`, `is_lazy`, `is_addable`,
   `is_packed_ready`, `is_slots_ready` — and multi-value returns are named tuples
   (`calibration(idx)`, `codebook(bits, dim)`).
@@ -50,8 +51,9 @@ The port leans on Julia's own protocol rather than a bespoke API:
   for parity. `dim(idx)` is available but **not exported** — `size(idx, 2)` is the Julia
   spelling, and `is_lazy(idx)` answers the uncommitted-dim question.
 * **Ownership**: accessors that hand back stored arrays (`scales`, `tqplus_shift`,
-  `tqplus_scale`) return live internal storage — treat them as read-only; the serializers
-  and `blocked_codes`/`external_ids` return copies.
+  `tqplus_scale`, `calibration`, `codebook`) and the serializers
+  (`blocked_codes`/`external_ids`/`packed_codes`) return copies — no accessor exposes live
+  internal storage, so a caller cannot corrupt an index by mutating a returned array.
 * **Errors**: Julia exceptions, all subtypes of `TurboVecError`, instead of `Result` values;
   validator messages distinguish malformed parts (`InvalidParts`) from malformed files
   (`InvalidFileFormat`).
