@@ -4,12 +4,12 @@
 # nibble second). Values are quantised to u8 with a shared per-sub-table
 # minimum and a per-query scale, exactly as the Rust kernel does, so the
 # integer sums reconstructed at score time match.
-
-struct QueryLut
-    table::Vector{UInt8}   # 32 entries per byte group: sub1 at +0, sub2 at +16
-    scale::Float32
-    bias::Float32
-end
+#
+# The build is two-pass: the first pass finds the per-sub-table minima
+# and the global span, the second pass recomputes each group's values in
+# the same arithmetic order and quantises them. Recomputing instead of
+# materialising a 32×ng scratch matrix keeps per-query allocation O(ng)
+# bytes rather than O(32·ng) floats and is bit-identical.
 
 @inline function round_half_away_f32(x::Float32)
     t = trunc(x)
@@ -17,10 +17,21 @@ end
     t + Float32(Int(f >= 0.5f0) - Int(f <= -0.5f0))
 end
 
+# Reusable scratch for one LUT build; fully overwritten on every call.
+struct LutScratch
+    vals::Vector{Float32}   # 32: one byte group's two sub-tables
+    prods::Matrix{Float32}  # cpn × 16 code products (3/4-bit)
+end
+
+function LutScratch(bits::Int)
+    cpn = (8 ÷ bits) ÷ 2
+    LutScratch(Vector{Float32}(undef, 32), Matrix{Float32}(undef, cpn, 16))
+end
+
 # The 2-bit sub-table: entry (a,b) is `q[d]*c[a] + q[d+1]*c[b]` formed as
 # `(0.0 + q[d]*c[a]) + q[d+1]*c[b]`. Min/max come from the addends'
 # minima/maxima (f32 addition is monotone in each operand).
-@inline function _sub2!(fv::AbstractMatrix{Float32}, base::Int, g::Int,
+@inline function _sub2!(vals::Vector{Float32}, base::Int,
                         q::AbstractVector{Float32}, d0::Int,
                         c4::NTuple{4,Float32})
     @inbounds begin
@@ -32,7 +43,7 @@ end
         for a in 1:4
             va = pa0[a]
             for b in 1:4
-                fv[base + (a - 1) * 4 + (b - 1), g] = va + pb[b]
+                vals[base + (a - 1) * 4 + (b - 1)] = va + pb[b]
             end
         end
         amn = min(pa0[1], pa0[2], pa0[3], pa0[4])
@@ -43,78 +54,87 @@ end
     end
 end
 
-"""
-    build_query_lut(q_rot_row, centroids, bits, dim) -> QueryLut
+# Fill `vals[1:32]` with byte group `g`'s two 16-entry sub-table values
+# (sub-table 1 at 1:16, sub-table 2 at 17:32) and return
+# `(lo_min, lo_max, hi_min, hi_max)`.
+@inline function _group_values!(vals::Vector{Float32},
+                                q_rot_row::AbstractVector{Float32},
+                                centroids::Vector{Float32}, bits::Int, g::Int,
+                                c4::NTuple{4,Float32}, cpn::Int, code_mask::Int,
+                                prods::Matrix{Float32})
+    ds = g * (8 ÷ bits)
+    if bits == 2
+        lo_min, lo_max = _sub2!(vals, 1, q_rot_row, ds + 1, c4)
+        hi_min, hi_max = _sub2!(vals, 17, q_rot_row, ds + 3, c4)
+        return (lo_min, lo_max, hi_min, hi_max)
+    end
+    # first sub-table: coords ds .. ds+cpn-1
+    @inbounds for c in 0:(cpn - 1)
+        qq = q_rot_row[ds + c + 1]
+        for code in 0:((1 << bits) - 1)
+            prods[c + 1, code + 1] = qq * centroids[code + 1]
+        end
+    end
+    lo_min = typemax(Float32)
+    lo_max = -typemax(Float32)
+    @inbounds for nib in 0:15
+        s = 0.0f0
+        for c in 0:(cpn - 1)
+            sh = (cpn - 1 - c) * bits
+            code = (nib >> sh) & code_mask
+            s += prods[c + 1, code + 1]
+        end
+        vals[1 + nib] = s
+        s < lo_min && (lo_min = s)
+        s > lo_max && (lo_max = s)
+    end
+    # second sub-table: coords ds+cpn ..
+    @inbounds for c in 0:(cpn - 1)
+        qq = q_rot_row[ds + cpn + c + 1]
+        for code in 0:((1 << bits) - 1)
+            prods[c + 1, code + 1] = qq * centroids[code + 1]
+        end
+    end
+    hi_min = typemax(Float32)
+    hi_max = -typemax(Float32)
+    @inbounds for nib in 0:15
+        s = 0.0f0
+        for c in 0:(cpn - 1)
+            sh = (cpn - 1 - c) * bits
+            code = (nib >> sh) & code_mask
+            s += prods[c + 1, code + 1]
+        end
+        vals[17 + nib] = s
+        s < hi_min && (hi_min = s)
+        s > hi_max && (hi_max = s)
+    end
+    (lo_min, lo_max, hi_min, hi_max)
+end
 
-Build the per-query nibble tables in rotated (and TQ+-inverse-calibrated)
-query space.
 """
-function build_query_lut(q_rot_row::AbstractVector{Float32},
-                         centroids::Vector{Float32}, bits::Int, dim::Int)
+    build_query_lut!(table, sc, q_rot_row, centroids, bits, dim) -> (scale, bias)
+
+Fill the per-query nibble table `table` (32 entries per byte group) in
+rotated (and TQ+-inverse-calibrated) query space and return the score
+constants. `sc` holds caller-owned scratch, overwritten on every call.
+"""
+function build_query_lut!(table::Vector{UInt8}, sc::LutScratch,
+                          q_rot_row::AbstractVector{Float32},
+                          centroids::Vector{Float32}, bits::Int, dim::Int)
     cpb = 8 ÷ bits
     cpn = cpb ÷ 2
     ng = dim ÷ cpb
     code_mask = (1 << bits) - 1
+    vals = sc.vals
+    prods = sc.prods
 
-    fv = Matrix{Float32}(undef, 32, ng)
-    mins = Matrix{Float32}(undef, 2, ng)
     max_span = 0.0f0
     bias = 0.0f0
-
     c4 = (centroids[1], centroids[2], centroids[3], centroids[4])
-    # Scratch reuse: every entry is overwritten before it is read, so one
-    # matrix serves every byte group (the old code allocated two per group).
-    prods = Matrix{Float32}(undef, cpn, 16)
     for g in 0:(ng - 1)
-        ds = g * cpb
-        local lo_min::Float32, lo_max::Float32, hi_min::Float32, hi_max::Float32
-        if bits == 2
-            lo_min, lo_max = _sub2!(fv, 1, g + 1, q_rot_row, ds + 1, c4)
-            hi_min, hi_max = _sub2!(fv, 17, g + 1, q_rot_row, ds + 3, c4)
-        else
-            # first sub-table: coords ds .. ds+cpn-1
-            @inbounds for c in 0:(cpn - 1)
-                qq = q_rot_row[ds + c + 1]
-                for code in 0:((1 << bits) - 1)
-                    prods[c + 1, code + 1] = qq * centroids[code + 1]
-                end
-            end
-            lo_min = typemax(Float32)
-            lo_max = -typemax(Float32)
-            @inbounds for nib in 0:15
-                s = 0.0f0
-                for c in 0:(cpn - 1)
-                    sh = (cpn - 1 - c) * bits
-                    code = (nib >> sh) & code_mask
-                    s += prods[c + 1, code + 1]
-                end
-                fv[1 + nib, g + 1] = s
-                s < lo_min && (lo_min = s)
-                s > lo_max && (lo_max = s)
-            end
-            # second sub-table: coords ds+cpn ..
-            @inbounds for c in 0:(cpn - 1)
-                qq = q_rot_row[ds + cpn + c + 1]
-                for code in 0:((1 << bits) - 1)
-                    prods[c + 1, code + 1] = qq * centroids[code + 1]
-                end
-            end
-            hi_min = typemax(Float32)
-            hi_max = -typemax(Float32)
-            @inbounds for nib in 0:15
-                s = 0.0f0
-                for c in 0:(cpn - 1)
-                    sh = (cpn - 1 - c) * bits
-                    code = (nib >> sh) & code_mask
-                    s += prods[c + 1, code + 1]
-                end
-                fv[17 + nib, g + 1] = s
-                s < hi_min && (hi_min = s)
-                s > hi_max && (hi_max = s)
-            end
-        end
-        mins[1, g + 1] = lo_min
-        mins[2, g + 1] = hi_min
+        lo_min, lo_max, hi_min, hi_max = _group_values!(vals, q_rot_row, centroids, bits, g,
+                                                        c4, cpn,
+                                                        code_mask, prods)
         bias += lo_min + hi_min
         ls = lo_max - lo_min
         hs = hi_max - hi_min
@@ -131,12 +151,13 @@ function build_query_lut(q_rot_row::AbstractVector{Float32},
         inv_scale = 1.0f0
     end
 
-    table = Vector{UInt8}(undef, 32 * ng)
     for g in 0:(ng - 1)
-        for sub in 0:1
-            m = mins[sub + 1, g + 1]
+        lo_min, _, hi_min, _ = _group_values!(vals, q_rot_row, centroids, bits, g, c4, cpn,
+                                              code_mask, prods)
+        @inbounds for sub in 0:1
+            m = sub == 0 ? lo_min : hi_min
             for e in 0:15
-                v = fv[sub * 16 + e + 1, g + 1]
+                v = vals[sub * 16 + e + 1]
                 r = round_half_away_f32((v - m) * inv_scale)
                 isnan(r) && (r = 0.0f0)
                 r = clamp(r, 0.0f0, max_lut)
@@ -145,5 +166,5 @@ function build_query_lut(q_rot_row::AbstractVector{Float32},
         end
     end
 
-    QueryLut(table, scale, bias)
+    (scale, bias)
 end

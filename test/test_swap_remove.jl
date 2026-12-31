@@ -72,4 +72,42 @@
         @test_throws BoundsError swap_remove!(idx, 4)
         @test_throws BoundsError swap_remove!(idx, 0)
     end
+
+    @testset "removals keep codes and bytes canonical" begin
+        # n = 34 and n - 1 = 33 share a block count, so the orphaned tail
+        # lane stays inside the buffer and must be zeroed.
+        n = 34
+        X = unit_rows(MersenneTwister(0xDE1E7E06), n, dim)
+
+        # mid-list removal, same block count: the moved last lane's old
+        # position must read as zero, matching a fresh index in slot order
+        b = TurboQuantIndex(dim, 4)
+        add!(b, X)
+        swap_remove!(b, 2)
+        kept = vcat(X[1:1, :], X[n:n, :], X[3:(n - 1), :])
+        bfresh = TurboQuantIndex(dim, 4)
+        add!(bfresh, kept)
+        @test b == bfresh
+        @test to_bytes(b) == to_bytes(bfresh)
+
+        # removing the last vector in a block zeroes its lane
+        c = TurboQuantIndex(dim, 4)
+        add!(c, X)
+        swap_remove!(c, n)
+        d = TurboQuantIndex(dim, 4)
+        add!(d, X[1:(n - 1), :])
+        @test c == d
+        @test to_bytes(c) == to_bytes(d)
+
+        # crossing a block boundary shrinks the buffer as before
+        Y = unit_rows(MersenneTwister(0xDE1E7E07), 33, dim)
+        e = TurboQuantIndex(dim, 4)
+        add!(e, Y)
+        swap_remove!(e, 5)
+        kept33 = vcat(Y[1:4, :], Y[33:33, :], Y[6:32, :])
+        f = TurboQuantIndex(dim, 4)
+        add!(f, kept33)
+        @test e == f
+        @test to_bytes(e) == to_bytes(f)
+    end
 end

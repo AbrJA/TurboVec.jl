@@ -51,10 +51,17 @@ end
     end
 
     @testset "empty and lazy indexes round trip" begin
-        for idx in (TurboQuantIndex(64, 2), TurboQuantIndex(2))
-            loaded = from_bytes(TurboQuantIndex, to_bytes(idx))
+        rng = MersenneTwister(0xE)
+        cal_empty = TurboQuantIndex(64, 2)
+        calibrate!(cal_empty, rand_rows(rng, 8, 64))
+        for idx in (TurboQuantIndex(64, 2), TurboQuantIndex(2), cal_empty)
+            bytes = to_bytes(idx)
+            loaded = from_bytes(TurboQuantIndex, bytes)
             @test dim_opt(loaded) == dim_opt(idx)
             @test isempty(loaded)
+            @test calibration_state(loaded) == calibration_state(idx)
+            @test loaded == idx
+            @test to_bytes(loaded) == bytes
         end
         m = IdMapIndex(64, 2)
         loaded = from_bytes(IdMapIndex, to_bytes(m))

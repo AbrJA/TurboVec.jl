@@ -149,3 +149,15 @@ end
         @info "no SIMD kernels available; scalar kernel only"
     end
 end
+
+@testset "nibble-kernel comb skip" begin
+    @test TurboVec.uses_nibble_kernels() ==
+          (TurboVec.HAS_AVX512BW || TurboVec.HAS_AVX2 || TurboVec.HAS_NEON)
+    rng = MersenneTwister(0x51E)
+    idx = TurboQuantIndex(64, 4)
+    add!(idx, rand_rows(rng, 8, 64))
+    q = randn(rng, Float32, 64)
+    prep = TurboVec._prepare_lut(idx, q, Vector{Float32}(undef, 64),
+                                 Vector{Float32}(undef, 64))
+    @test isempty(prep.comb) == TurboVec.uses_nibble_kernels()
+end

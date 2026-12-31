@@ -130,10 +130,39 @@
         calibrate!(cidx, X)
         @test is_calibrated(cidx)
         cal = calibration(cidx)
-        @test cal.shift === tqplus_shift(cidx)
-        @test cal.scale === tqplus_scale(cidx)
+        @test cal.shift == tqplus_shift(cidx)
+        @test cal.scale == tqplus_scale(cidx)
         m = IdMapIndex(dim, bits)
         @test !is_calibrated(m)
+    end
+
+    @testset "accessors return copies" begin
+        cidx = TurboQuantIndex(dim, bits)
+        calibrate!(cidx, X)
+        add!(cidx, X)
+        sc = scales(cidx)
+        sh = tqplus_shift(cidx)
+        scl = tqplus_scale(cidx)
+        cal = calibration(cidx)
+        sc[1] = -1.0f0
+        sh[1] = 99.0f0
+        scl[1] = 99.0f0
+        cal.shift[1] = -99.0f0
+        cal.scale[1] = -99.0f0
+        @test scales(cidx)[1] != -1.0f0
+        @test tqplus_shift(cidx)[1] != 99.0f0
+        @test tqplus_scale(cidx)[1] != 99.0f0
+        @test calibration(cidx).shift[1] != -99.0f0
+        @test calibration(cidx).scale[1] != -99.0f0
+
+        # the inner index's own data stays intact: results unchanged
+        s1, i1 = search(cidx, X[1:1, :], 1)
+        m = IdMapIndex(dim, bits)
+        add_with_ids!(m, X, UInt64.(1:n))
+        msc = scales(m)
+        msc[1] = -1.0f0
+        @test scales(m)[1] != -1.0f0
+        @test size(s1) == (1, 1) && i1[1, 1] == 1
     end
 
     @testset "single-vector conveniences" begin

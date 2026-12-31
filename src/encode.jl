@@ -149,9 +149,9 @@ function compute_tqplus_calibration(rotated::AbstractMatrix{Float32}, n::Int,
 
     shift = zeros(Float32, dim)
     scale = ones(Float32, dim)
-    @sync for (lo, hi) in _parallel_ranges(dim)
-        Threads.@spawn _calibration_range!(shift, scale, rotated, n, lo, hi,
-                                           lo_idx, hi_idx, qc_span, qc_lo)
+    _parallel_for(dim) do lo, hi
+        _calibration_range!(shift, scale, rotated, n, lo, hi,
+                            lo_idx, hi_idx, qc_span, qc_lo)
     end
     (shift, scale)
 end
@@ -173,6 +173,26 @@ function _parallel_ranges(n::Int)
 end
 
 """
+    _parallel_for(f, n)
+
+Call `f(lo, hi)` over contiguous worker ranges covering `1:n`. On a
+single thread the range runs inline without spawning a task. Each
+worker allocates its own scratch inside `f`; never share boxed state
+across ranges.
+"""
+function _parallel_for(f::F, n::Int) where {F}
+    n <= 0 && return nothing
+    if Threads.nthreads() <= 1
+        f(1, n)
+        return nothing
+    end
+    @sync for (lo, hi) in _parallel_ranges(n)
+        Threads.@spawn f(lo, hi)
+    end
+    nothing
+end
+
+"""
     rotate_batch!(rotated, norms, X, rotation)
 
 Rotate the rows of the `n × dim` matrix `X` (normalizing each by
@@ -184,19 +204,17 @@ Each worker owns its scratch buffers, so the kernel is race-free.
 function rotate_batch!(rotated::AbstractMatrix{Float32}, norms::Vector{Float32},
                        X::AbstractMatrix{Float32}, rotation::Rotation)
     n, dim = size(X)
-    @sync for (lo, hi) in _parallel_ranges(n)
-        Threads.@spawn begin
-            src = Vector{Float32}(undef, dim)
-            scratch = Vector{Float32}(undef, dim)
-            for i in lo:hi
-                @inbounds for d in 1:dim
-                    src[d] = X[i, d]
-                end
-                nrm = simd_norm(src, dim)
-                norms[i] = nrm
-                inv = nrm > MIN_INPUT_NORM ? 1.0f0 / nrm : 0.0f0
-                apply_scaled_into!(rotation, src, inv, view(rotated, :, i), scratch)
+    _parallel_for(n) do lo, hi
+        src = Vector{Float32}(undef, dim)
+        scratch = Vector{Float32}(undef, dim)
+        for i in lo:hi
+            @inbounds for d in 1:dim
+                src[d] = X[i, d]
             end
+            nrm = simd_norm(src, dim)
+            norms[i] = nrm
+            inv = nrm > MIN_INPUT_NORM ? 1.0f0 / nrm : 0.0f0
+            apply_scaled_into!(rotation, src, inv, view(rotated, :, i), scratch)
         end
     end
     nothing

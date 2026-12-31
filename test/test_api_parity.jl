@@ -20,9 +20,14 @@
         b, c = codebook_for_write(idx)
         @test b == codebook(bits, dim)[1]
         @test c == codebook(bits, dim)[2]
+        # committed indexes (even empty ones) embed the canonical codebook
         eb, ec = codebook_for_write(TurboQuantIndex(dim, bits))
-        @test length(eb) == (1 << bits) - 1 && all(iszero, eb)
-        @test length(ec) == 1 << bits && all(iszero, ec)
+        @test eb == codebook(bits, dim)[1]
+        @test ec == codebook(bits, dim)[2]
+        # lazy indexes return sized zero placeholders and write no codebook
+        lb, lc = codebook_for_write(TurboQuantIndex(bits))
+        @test length(lb) == (1 << bits) - 1 && all(iszero, lb)
+        @test length(lc) == 1 << bits && all(iszero, lc)
     end
 
     @testset "serialized_len is exact" begin

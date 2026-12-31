@@ -6,9 +6,14 @@ All notable changes to TurboVec.jl are documented here. The format follows
 calibration and rotation are part of the file format, any change to them is a
 breaking change.
 
-## [Unreleased]
+## [1.0.0] - 2026-12-31
 
 ### Added
+- `haskey(index, id)` and the `delete!(index, id)` alias (returns the index,
+  per Base convention) on `IdMapIndex`.
+- `test/test_type_stability.jl`: `@inferred` guards over the public entry
+  points and coarse `@allocated` ceilings for search, batch search, encode and
+  serialization.
 - `InvalidIdValue`: typed error for external ids that are negative or not
   representable as `UInt64`. Membership (`in`, `contains_id`), `is_addable` and
   `remove!` treat such ids as absent (`false`) instead of leaking
@@ -24,6 +29,10 @@ breaking change.
   (`Pkg.test(; test_args = ["jet"])` / `["format"]`).
 - `single_query_parallelizes(n_vectors)`: the rule behind the
   block-parallel single-query path, exported for tuning and bindings.
+- `bench/` comparison harness against FAISS (flat, HNSW, IVF-PQ),
+  SimilaritySearch.jl and NearestNeighborDescent.jl on one shared corpus
+  with exact ground truth; the measured table and verdict live in
+  `bench/README.md`.
 - `dev/README.md` documenting the Rust cross-validation corpus, the
   Julia/Rust benchmark harnesses, the profiling experiments, and the
   Docker/QEMU recipe for aarch64 verification; a
@@ -71,12 +80,45 @@ breaking change.
   per code pass on AVX2, AVX-512 and NEON alike. Verified bit-exact
   against the scalar kernel and the frozen Rust reference under aarch64
   emulation.
+- Accessors that expose stored arrays (`scales`, `tqplus_shift`,
+  `tqplus_scale`, `calibration`) return copies, and `codebook(bits, dim)`
+  returns copies of the memoized arrays; mutating a returned array can no
+  longer corrupt an index.
+- Batch search reuses one LUT workspace per worker task, and the nibble
+  LUT build is two-pass (recomputes group values instead of materialising
+  a `32 × ng` scratch matrix): an 8-query batch at dim 768/4-bit drops
+  from ~610 KB to ~41 KB single-threaded / ~139 KB at 4 threads, and a
+  single query from ~73 KB to ~21 KB, with `prepare_lut` also faster
+  (~205 → ~177 µs). `sorted_results` sorts concrete `(score, index)`
+  pairs directly (2–3× faster for k ≥ 64).
+- `swap_remove!` zeroes the orphaned tail lane when the code buffer does
+  not shrink, so `==` and `to_bytes` are independent of mutation history.
+- `codebook_for_write` returns the canonical codebook for committed
+  indexes (including empty ones) and the file writer goes through it;
+  lazy images carry no codebook bytes. `IdMapIndex` search validates
+  `k >= 0` before the empty/lazy shortcuts.
+- Worker-pool loops share the `_parallel_for` helper (runs inline on one
+  thread); `_reencode_stored_rows!` dispatches the old-calibration branch
+  through `Val{CAL}`. `uses_nibble_kernels()` is the single source of
+  truth for the scan dispatch and the scalar comb-table skip (aarch64 no
+  longer builds the unused comb table).
+- `codebook_for_write` is wired into the file writer.
 
 ### Fixed
 - Truncated files now raise `InvalidFileFormat` instead of a bare `EOFError`.
 - The AVX-512 two-query kernel's odd-tail branch wrote query B's block through
   query A's output buffer (results were correct, but the aliasing was a
   copy/paste trap).
+- Mutating a `codebook` result, a `calibration`/`scales` accessor, or any
+  other shared internal array no longer poisons other indexes.
+- Stale tail-lane bytes after `swap_remove!` no longer make structurally
+  equal indexes compare unequal or produce history-dependent snapshots.
+- `search(::IdMapIndex, …)` now rejects negative `k` uniformly, including
+  on empty and lazy indexes.
+- aarch64 hosts no longer allocate and fill the unused scalar comb table
+  on every query.
+- `JET`-flagged `Union{Nothing,Vector}` closure capture in the calibration
+  re-encode path (now `Val`-dispatched).
 
 ## [0.1.0]
 

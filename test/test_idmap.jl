@@ -50,4 +50,19 @@
     empty = IdMapIndex(dim, 4)
     se, ie = search(empty, X[1:1, :], 3)
     @test size(se) == (1, 0) && size(ie) == (1, 0)
+
+    # negative k is rejected uniformly, populated or empty
+    @test_throws ArgumentError search(empty, X[1:1, :], -1)
+    @test_throws ArgumentError search(idx, X[1:1, :], -1)
+    @test_throws ArgumentError search(IdMapIndex(2), X[1:1, :], -1)
+
+    # dictionary-style membership and deletion aliases
+    @test haskey(lazy, ids[2])
+    @test !haskey(lazy, 999_999)
+    @test !haskey(lazy, -1)
+    @test delete!(lazy, ids[2]) === lazy
+    @test !haskey(lazy, ids[2])
+    @test length(lazy) == n - 1
+    @test delete!(lazy, ids[2]) === lazy      # absent id is a no-op
+    @test length(lazy) == n - 1
 end

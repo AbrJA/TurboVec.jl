@@ -168,22 +168,20 @@ function _encode_rows!(index::TurboQuantIndex, X::AbstractMatrix{Float32},
                        old_n::Int, n::Int, rot::Rotation, ctx::EncodeCtx,
                        ::Val{CAL}) where {CAL}
     dim = ctx.dim
-    @sync for (lo, hi) in _parallel_ranges(n)
-        Threads.@spawn begin
-            src = Vector{Float32}(undef, dim)
-            scratch = Vector{Float32}(undef, dim)
-            dst = Vector{Float32}(undef, dim)
-            for i in lo:hi
-                @inbounds for d in 1:dim
-                    src[d] = X[i, d]
-                end
-                nrm = simd_norm(src, dim)
-                inv = nrm > MIN_INPUT_NORM ? 1.0f0 / nrm : 0.0f0
-                apply_scaled_into!(rot, src, inv, dst, scratch)
-                index.scales[old_n + i] = quantize_scale_pack!(index.codes,
-                                                               old_n + i - 1, dst,
-                                                               ctx, nrm, Val(CAL))
+    _parallel_for(n) do lo, hi
+        src = Vector{Float32}(undef, dim)
+        scratch = Vector{Float32}(undef, dim)
+        dst = Vector{Float32}(undef, dim)
+        for i in lo:hi
+            @inbounds for d in 1:dim
+                src[d] = X[i, d]
             end
+            nrm = simd_norm(src, dim)
+            inv = nrm > MIN_INPUT_NORM ? 1.0f0 / nrm : 0.0f0
+            apply_scaled_into!(rot, src, inv, dst, scratch)
+            index.scales[old_n + i] = quantize_scale_pack!(index.codes,
+                                                           old_n + i - 1, dst,
+                                                           ctx, nrm, Val(CAL))
         end
     end
     nothing
@@ -251,33 +249,39 @@ end
 """Re-encode every stored row under `new_shift`/`new_scale`."""
 function _reencode_stored_rows!(index::TurboQuantIndex, new_shift::Vector{Float32},
                                 new_scale::Vector{Float32})
+    ctx = EncodeCtx(index, new_shift, new_scale)
+    if isempty(index.tqplus_shift)
+        _reencode_rows!(index, ctx, Float32[], Float32[], Val(false))
+    else
+        _reencode_rows!(index, ctx, index.tqplus_shift,
+                        1.0f0 ./ index.tqplus_scale, Val(true))
+    end
+    nothing
+end
+
+function _reencode_rows!(index::TurboQuantIndex, ctx::EncodeCtx,
+                         old_shift::Vector{Float32}, old_inv::Vector{Float32},
+                         ::Val{CAL}) where {CAL}
     dim = index.dim
     bits = index.bit_width
     n = index.n
-    calibrated_old = !isempty(index.tqplus_shift)
-    old_shift = calibrated_old ? index.tqplus_shift : nothing
-    old_inv = calibrated_old ? (1.0f0 ./ index.tqplus_scale) : nothing
-    ctx = EncodeCtx(index, new_shift, new_scale)
-    @sync for (lo, hi) in _parallel_ranges(n)
-        Threads.@spawn begin
-            codes = Vector{UInt8}(undef, dim)
-            recon = Vector{Float32}(undef, dim)
-            for i in lo:hi
-                extract_codes_lane!(codes, index.codes, i - 1, dim, bits)
-                sumsq = 0.0
-                @inbounds for d in 1:dim
-                    code = Int(codes[d])
-                    x = calibrated_old ?
-                        (index.centroids[code + 1] * old_inv[d] - old_shift[d]) :
-                        (index.centroids[code + 1] * 1.0f0 - 0.0f0)
-                    recon[d] = x
-                    xf = Float64(x)
-                    sumsq += xf * xf
-                end
-                norm = Float32(Float64(index.scales[i]) * sumsq)
-                index.scales[i] = quantize_scale_pack!(index.codes, i - 1, recon,
-                                                       ctx, norm, Val(true))
+    _parallel_for(n) do lo, hi
+        codes = Vector{UInt8}(undef, dim)
+        recon = Vector{Float32}(undef, dim)
+        for i in lo:hi
+            extract_codes_lane!(codes, index.codes, i - 1, dim, bits)
+            sumsq = 0.0
+            @inbounds for d in 1:dim
+                code = Int(codes[d])
+                c = index.centroids[code + 1]
+                x = CAL ? (c * old_inv[d] - old_shift[d]) : (c * 1.0f0 - 0.0f0)
+                recon[d] = x
+                xf = Float64(x)
+                sumsq += xf * xf
             end
+            norm = Float32(Float64(index.scales[i]) * sumsq)
+            index.scales[i] = quantize_scale_pack!(index.codes, i - 1, recon,
+                                                   ctx, norm, Val(true))
         end
     end
     nothing
@@ -289,23 +293,14 @@ dim(index::TurboQuantIndex) = index.dim
 """Bits per coordinate (2, 3 or 4)."""
 bit_width(index::TurboQuantIndex) = index.bit_width
 
-"""Per-vector length-renormalization scales, one per slot.
+"""Per-vector length-renormalization scales, one per slot (a copy)."""
+scales(index::TurboQuantIndex) = copy(index.scales)
 
-Returns the index's live internal array — treat it as read-only.
-"""
-scales(index::TurboQuantIndex) = index.scales
+"""Committed TQ+ shift; empty when uncalibrated (a copy)."""
+tqplus_shift(index::TurboQuantIndex) = copy(index.tqplus_shift)
 
-"""Committed TQ+ shift; empty when uncalibrated.
-
-Returns the index's live internal array — treat it as read-only.
-"""
-tqplus_shift(index::TurboQuantIndex) = index.tqplus_shift
-
-"""Committed TQ+ scale; empty when uncalibrated.
-
-Returns the index's live internal array — treat it as read-only.
-"""
-tqplus_scale(index::TurboQuantIndex) = index.tqplus_scale
+"""Committed TQ+ scale; empty when uncalibrated (a copy)."""
+tqplus_scale(index::TurboQuantIndex) = copy(index.tqplus_scale)
 
 """Whether a TQ+ calibration is committed (the idiomatic predicate form)."""
 is_calibrated(index::TurboQuantIndex) = !isempty(index.tqplus_shift)
@@ -314,12 +309,12 @@ is_calibrated(index::TurboQuantIndex) = !isempty(index.tqplus_shift)
     calibration(index) -> Union{Nothing, NamedTuple}
 
 The committed TQ+ calibration as `(shift = …, scale = …)`, or `nothing`
-when the index is uncalibrated. The returned vectors are live internal
-state — treat them as read-only.
+when the index is uncalibrated. The vectors are copies.
 """
 function calibration(index::TurboQuantIndex)
-    is_calibrated(index) ? (shift = index.tqplus_shift, scale = index.tqplus_scale) :
-    nothing
+    is_calibrated(index) ?
+    (shift = copy(index.tqplus_shift),
+     scale = copy(index.tqplus_scale)) : nothing
 end
 
 """No-op kept for API parity: this port has no search caches to warm."""
@@ -411,13 +406,13 @@ end
 """
     codebook_for_write(index) -> (; boundaries, centroids)
 
-The codebook arrays a file embeds. Populated indexes return the real
-Lloyd-Max codebook; lazy or empty ones return correctly-sized zero
-placeholders, which loaders ignore.
+The codebook arrays a file embeds. Committed indexes — populated or
+empty — return the canonical Lloyd-Max codebook; a lazy index returns
+correctly-sized zero placeholders (its image carries no codebook).
 """
 function codebook_for_write(index::TurboQuantIndex)
     n_levels = 1 << index.bit_width
-    (index.dim == 0 || index.n == 0) &&
+    index.dim == 0 &&
         return (boundaries = zeros(Float32, n_levels - 1),
                 centroids = zeros(Float32, n_levels))
     codebook(index.bit_width, index.dim)
@@ -438,18 +433,16 @@ function packed_codes(index::TurboQuantIndex)
     bpp = dim ÷ 8
     bytes_per_row = bits * bpp
     out = zeros(UInt8, bytes_per_row * index.n)
-    @sync for (lo, hi) in _parallel_ranges(index.n)
-        Threads.@spawn begin
-            codes = Vector{UInt8}(undef, dim)
-            for v in lo:hi
-                extract_codes_lane!(codes, index.codes, v - 1, dim, bits)
-                base = (v - 1) * bytes_per_row
-                @inbounds for c in 0:(bpp - 1)
-                    for k in 0:7
-                        code = codes[8c + k + 1]
-                        for p in 0:(bits - 1)
-                            out[base + p * bpp + c + 1] |= ((code >> p) & 0x1) << (7 - k)
-                        end
+    _parallel_for(index.n) do lo, hi
+        codes = Vector{UInt8}(undef, dim)
+        for v in lo:hi
+            extract_codes_lane!(codes, index.codes, v - 1, dim, bits)
+            base = (v - 1) * bytes_per_row
+            @inbounds for c in 0:(bpp - 1)
+                for k in 0:7
+                    code = codes[8c + k + 1]
+                    for p in 0:(bits - 1)
+                        out[base + p * bpp + c + 1] |= ((code >> p) & 0x1) << (7 - k)
                     end
                 end
             end
@@ -515,23 +508,21 @@ function from_parts(dim::Integer, bit_width::Integer, n::Integer,
     boundaries, centroids = codebook(bits, d)
     codes = zeros(UInt8, blocked_len(nn, bits, d))
     bpp = d ÷ 8
-    @sync for (lo, hi) in _parallel_ranges(nn)
-        Threads.@spawn begin
-            buf = Vector{UInt8}(undef, d)
-            for v in lo:hi
-                base = (v - 1) * bytes_per_row
-                @inbounds for c in 0:(bpp - 1)
-                    for k in 0:7
-                        code = 0x00
-                        for p in 0:(bits - 1)
-                            bit = (packed[base + p * bpp + c + 1] >> (7 - k)) & 0x1
-                            code |= bit << p
-                        end
-                        buf[8c + k + 1] = code
+    _parallel_for(nn) do lo, hi
+        buf = Vector{UInt8}(undef, d)
+        for v in lo:hi
+            base = (v - 1) * bytes_per_row
+            @inbounds for c in 0:(bpp - 1)
+                for k in 0:7
+                    code = 0x00
+                    for p in 0:(bits - 1)
+                        bit = (packed[base + p * bpp + c + 1] >> (7 - k)) & 0x1
+                        code |= bit << p
                     end
+                    buf[8c + k + 1] = code
                 end
-                write_codes_lane!(codes, v - 1, buf, d, bits)
             end
+            write_codes_lane!(codes, v - 1, buf, d, bits)
         end
     end
 
@@ -550,14 +541,20 @@ function swap_remove!(index::TurboQuantIndex, slot::Integer)
     (1 <= slot <= index.n) ||
         throw(BoundsError(index, slot))
     last = index.n
+    ng = n_byte_groups(index.dim, index.bit_width)
     if slot != last
-        move_lane!(index.codes, n_byte_groups(index.dim, index.bit_width),
-                   last - 1, slot - 1)
+        move_lane!(index.codes, ng, last - 1, slot - 1)
         index.scales[slot] = index.scales[last]
     end
     pop!(index.scales)
     index.n = last - 1
     index.n_blocks = n_blocks(index.n)
+    oldlen = length(index.codes)
     resize!(index.codes, blocked_len(index.n, index.bit_width, index.dim))
+    if length(index.codes) == oldlen
+        # The block count did not drop, so the orphaned tail lane stayed
+        # inside the buffer: zero it to keep codes canonical.
+        zero_lane!(index.codes, ng, last - 1)
+    end
     last
 end

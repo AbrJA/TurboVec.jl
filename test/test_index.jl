@@ -150,6 +150,16 @@
         @test_throws EmptyCalibrationSample calibrate!(idx2, zeros(Float32, 1, dim))
     end
 
+    @testset "top-k ties sort by ascending slot" begin
+        h = TurboVec.TopK(3)
+        for (s, i) in ((1.0f0, 3), (2.0f0, 5), (1.0f0, 1), (2.0f0, 2))
+            TurboVec.insert_result!(h, s, i)
+        end
+        s, ix = TurboVec.sorted_results(h)
+        @test s == Float32[2.0, 2.0, 1.0]
+        @test ix == [2, 5, 1]
+    end
+
     @testset "swap_remove!" begin
         rng = MersenneTwister(5)
         dim, n = 32, 50

@@ -23,7 +23,7 @@ no k-means training, no index rebuilds as your corpus grows.
 | 🆔 **Stable ids** | `IdMapIndex` maps results back to your own `UInt64` ids, with O(1) removal |
 | 💾 **Durable** | atomic, fsynced snapshots — reload and get identical results |
 | 🔒 **Local** | pure Julia, no service, nothing leaves your machine |
-| ✅ **Trustworthy** | bit-identical to the Rust reference for encode; 1751 tests; Aqua-clean |
+| ✅ **Trustworthy** | bit-identical to the Rust reference for encode; 1785 tests; Aqua-clean |
 
 ## 🚀 Quick start
 
@@ -113,6 +113,8 @@ Optionally, `calibrate!(index, sample)` fits a tiny per-coordinate correction to
 - [Guide](docs/src/guide.md) — algorithm, filtering, threading, persistence, precision notes.
 - [API reference](docs/src/reference.md) — every exported function.
 - [Validation & development](docs/src/validation.md) — fidelity vs Rust, benchmarks, dev tools.
+- [Benchmarks vs FAISS / SimilaritySearch / NNDescent](bench/README.md) — memory, build and
+  query comparisons on one shared corpus.
 
 Build the docs locally:
 

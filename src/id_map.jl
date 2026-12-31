@@ -40,9 +40,9 @@ dim_opt(index::IdMapIndex) = dim_opt(index.inner)
 is_lazy(index::IdMapIndex) = is_lazy(index.inner)
 dim(index::IdMapIndex) = index.inner.dim
 bit_width(index::IdMapIndex) = index.inner.bit_width
-scales(index::IdMapIndex) = index.inner.scales
-tqplus_shift(index::IdMapIndex) = index.inner.tqplus_shift
-tqplus_scale(index::IdMapIndex) = index.inner.tqplus_scale
+scales(index::IdMapIndex) = scales(index.inner)
+tqplus_shift(index::IdMapIndex) = tqplus_shift(index.inner)
+tqplus_scale(index::IdMapIndex) = tqplus_scale(index.inner)
 prepare(index::IdMapIndex) = index
 calibration_state(index::IdMapIndex) = calibration_state(index.inner)
 is_calibrated(index::IdMapIndex) = is_calibrated(index.inner)
@@ -59,6 +59,9 @@ end
 
 """Idiomatic membership: `id in index`."""
 Base.in(id::Integer, index::IdMapIndex) = contains_id(index, id)
+
+"""Dictionary-style membership: `haskey(index, id)` (same as `id in index`)."""
+Base.haskey(index::IdMapIndex, id::Integer) = contains_id(index, id)
 
 """Iterate the external ids in slot order."""
 function Base.iterate(index::IdMapIndex, state::Int = 1)
@@ -220,6 +223,17 @@ function remove!(index::IdMapIndex, id::Integer)
 end
 
 """
+    delete!(index, id) -> index
+
+Dictionary-style alias for [`remove!`](@ref): removes the vector with
+external `id` when present and returns the index.
+"""
+function Base.delete!(index::IdMapIndex, id::Integer)
+    remove!(index, id)
+    index
+end
+
+"""
     search(index, queries, k; allowlist = nothing) -> (scores, ids)
 
 Top-`k` ids for each of the `nq × dim` query rows. `allowlist`, when
@@ -229,6 +243,7 @@ or an unknown id is an error, not a panic.
 """
 function search(index::IdMapIndex, queries::AbstractMatrix{Float32}, k::Integer;
                 allowlist::Union{Nothing,AbstractVector{<:Integer}} = nothing)
+    k >= 0 || throw(ArgumentError("k must be nonnegative, got $k"))
     nq = size(queries, 1)
     if index.inner.dim == 0 || index.inner.n == 0
         # Ids are resolved before the inner search, so an empty index
