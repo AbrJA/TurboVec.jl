@@ -229,6 +229,7 @@ or an unknown id is an error, not a panic.
 """
 function search(index::IdMapIndex, queries::AbstractMatrix{Float32}, k::Integer;
                 allowlist::Union{Nothing,AbstractVector{<:Integer}} = nothing)
+    k >= 0 || throw(ArgumentError("k must be nonnegative, got $k"))
     nq = size(queries, 1)
     if index.inner.dim == 0 || index.inner.n == 0
         # Ids are resolved before the inner search, so an empty index

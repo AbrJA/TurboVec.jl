@@ -50,4 +50,9 @@
     empty = IdMapIndex(dim, 4)
     se, ie = search(empty, X[1:1, :], 3)
     @test size(se) == (1, 0) && size(ie) == (1, 0)
+
+    # negative k is rejected uniformly, populated or empty
+    @test_throws ArgumentError search(empty, X[1:1, :], -1)
+    @test_throws ArgumentError search(idx, X[1:1, :], -1)
+    @test_throws ArgumentError search(IdMapIndex(2), X[1:1, :], -1)
 end
