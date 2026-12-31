@@ -58,12 +58,16 @@ end
 """Results sorted by descending score (ties by ascending index)."""
 function sorted_results(h::TopK)
     n = h.size
+    pairs = Vector{Tuple{Float32,Int}}(undef, n)
+    @inbounds for i in 1:n
+        pairs[i] = (h.scores[i], h.indices[i])
+    end
+    sort!(pairs; by = x -> (-x[1], x[2]))
     scores = Vector{Float32}(undef, n)
     indices = Vector{Int}(undef, n)
     @inbounds for i in 1:n
-        scores[i] = h.scores[i]
-        indices[i] = h.indices[i]
+        scores[i] = pairs[i][1]
+        indices[i] = pairs[i][2]
     end
-    p = sortperm(1:n, by = i -> (-scores[i], indices[i]))
-    (scores[p], indices[p])
+    (scores, indices)
 end
