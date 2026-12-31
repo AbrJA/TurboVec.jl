@@ -20,6 +20,7 @@
     @inferred search(idx, Q, 5)
     @inferred search(idx, Q, 5; mask = trues(length(idx)))
     @inferred search(idx, q, 5)
+    @inferred search(idx, Q, 5; staged = true)
     @inferred search(idx, Float64.(Q), 5)
     @inferred scales(idx)
     @inferred tqplus_shift(idx)
@@ -38,6 +39,7 @@
     @inferred single_query_parallelizes_masked(n)
     @inferred single_query_parallelizes_masked(n, trues(n))
     @inferred validation_parallelizes(n)
+    @inferred TurboVec._staged_applies(4, 40_000, 5)
 
     cidx = TurboQuantIndex(dim, 2)
     @inferred calibrate!(cidx, X)

@@ -234,15 +234,17 @@ function Base.delete!(index::IdMapIndex, id::Integer)
 end
 
 """
-    search(index, queries, k; allowlist = nothing) -> (scores, ids)
+    search(index, queries, k; allowlist = nothing, staged = false) -> (scores, ids)
 
 Top-`k` ids for each of the `nq × dim` query rows. `allowlist`, when
 given, restricts results to those external ids; it is deduplicated, and
 `k_eff = min(k, number of unique allowlisted ids)`. An empty allowlist
-or an unknown id is an error, not a panic.
+or an unknown id is an error, not a panic. `staged = true` opts into the
+staged shortlist search; see [`search`](@ref) on `TurboQuantIndex`.
 """
 function search(index::IdMapIndex, queries::AbstractMatrix{Float32}, k::Integer;
-                allowlist::Union{Nothing,AbstractVector{<:Integer}} = nothing)
+                allowlist::Union{Nothing,AbstractVector{<:Integer}} = nothing,
+                staged::Bool = false)
     k >= 0 || throw(ArgumentError("k must be nonnegative, got $k"))
     nq = size(queries, 1)
     if index.inner.dim == 0 || index.inner.n == 0
@@ -256,7 +258,7 @@ function search(index::IdMapIndex, queries::AbstractMatrix{Float32}, k::Integer;
     end
     local scores::Matrix{Float32}, slots::Matrix{Int}
     if allowlist === nothing
-        scores, slots = search(index.inner, queries, k)
+        scores, slots = search(index.inner, queries, k; staged = staged)
     else
         isempty(allowlist) && throw(AllowlistEmpty())
         mask = fill(false, index.inner.n)
@@ -266,7 +268,8 @@ function search(index::IdMapIndex, queries::AbstractMatrix{Float32}, k::Integer;
             slot == 0 && throw(UnknownId(u))
             mask[slot] = true
         end
-        scores, slots = search(index.inner, queries, k; mask = mask)
+        scores, slots = search(index.inner, queries, k; mask = mask,
+                               staged = staged)
     end
     ids = Matrix{UInt64}(undef, size(slots, 1), size(slots, 2))
     @inbounds for j in eachindex(slots)
@@ -276,24 +279,28 @@ function search(index::IdMapIndex, queries::AbstractMatrix{Float32}, k::Integer;
 end
 
 function search(index::IdMapIndex, queries::AbstractMatrix{Float32}, k::Integer,
-                allowlist::AbstractVector{<:Integer})
-    search(index, queries, k; allowlist = allowlist)
+                allowlist::AbstractVector{<:Integer}; staged::Bool = false)
+    search(index, queries, k; allowlist = allowlist, staged = staged)
 end
 
 function search(index::IdMapIndex, queries::AbstractMatrix{<:Real}, k::Integer;
-                allowlist::Union{Nothing,AbstractVector{<:Integer}} = nothing)
-    search(index, Float32.(queries), k; allowlist = allowlist)
+                allowlist::Union{Nothing,AbstractVector{<:Integer}} = nothing,
+                staged::Bool = false)
+    search(index, Float32.(queries), k; allowlist = allowlist, staged = staged)
 end
 
 """Single-query convenience: returns `1 × k_eff` matrices."""
 function search(index::IdMapIndex, q::AbstractVector{Float32}, k::Integer;
-                allowlist::Union{Nothing,AbstractVector{<:Integer}} = nothing)
-    search(index, reshape(q, 1, :), k; allowlist = allowlist)
+                allowlist::Union{Nothing,AbstractVector{<:Integer}} = nothing,
+                staged::Bool = false)
+    search(index, reshape(q, 1, :), k; allowlist = allowlist, staged = staged)
 end
 
 function search(index::IdMapIndex, q::AbstractVector{<:Real}, k::Integer;
-                allowlist::Union{Nothing,AbstractVector{<:Integer}} = nothing)
-    search(index, reshape(Float32.(q), 1, :), k; allowlist = allowlist)
+                allowlist::Union{Nothing,AbstractVector{<:Integer}} = nothing,
+                staged::Bool = false)
+    search(index, reshape(Float32.(q), 1, :), k; allowlist = allowlist,
+           staged = staged)
 end
 
 """Fit a TQ+ calibration and re-encode stored rows."""

@@ -183,7 +183,7 @@ function _loaded_index(bits::Int, dim::Int, n::Int, codes::Vector{UInt8},
     @assert length(scales) == n
     @assert isempty(shift) == isempty(scale)
     TurboQuantIndex(dim, bits, n, n_blocks(n), codes, scales, shift, scale,
-                    Rotation(dim), boundaries, centroids)
+                    Rotation(dim), boundaries, centroids, nothing)
 end
 
 function _read_index_body(io::IO, crc::Ref{UInt32}, bits::Int, dim::Int, n::Int,

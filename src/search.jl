@@ -69,7 +69,7 @@ end
 
 # ── scalar kernel ──────────────────────────────────────────────────────────
 
-@inline function _scan_blocks_scalar!(topk::TopK, prep::PreparedLut, ctx::ScanCtx,
+@inline function _scan_blocks_scalar!(topk, prep::PreparedLut, ctx::ScanCtx,
                                       bfirst::Int, blast::Int, acc::Vector{Int32},
                                       mask::M) where {M}
     comb = prep.comb
@@ -123,7 +123,7 @@ end
 
 # ── AVX2 kernel ────────────────────────────────────────────────────────────
 
-function _scan_blocks_avx2!(topk::TopK, prep::PreparedLut, ctx::ScanCtx,
+function _scan_blocks_avx2!(topk, prep::PreparedLut, ctx::ScanCtx,
                             bfirst::Int, blast::Int, mask::M,
                             out::Vector{Float32}) where {M}
     table = prep.table
@@ -164,7 +164,7 @@ function _scan_blocks_avx2!(topk::TopK, prep::PreparedLut, ctx::ScanCtx,
 end
 
 # aarch64 twin of the AVX2 single-block kernel.
-function _scan_blocks_neon!(topk::TopK, prep::PreparedLut, ctx::ScanCtx,
+function _scan_blocks_neon!(topk, prep::PreparedLut, ctx::ScanCtx,
                             bfirst::Int, blast::Int, mask::M,
                             out::Vector{Float32}) where {M}
     table = prep.table
@@ -204,7 +204,7 @@ function _scan_blocks_neon!(topk::TopK, prep::PreparedLut, ctx::ScanCtx,
     nothing
 end
 
-@inline function _insert_lanes!(topk::TopK, out::Vector{Float32}, off::Int,
+@inline function _insert_lanes!(topk, out::Vector{Float32}, off::Int,
                                 base_vec::Int, ctx::ScanCtx, mask::M) where {M}
     n = ctx.n
     scales = ctx.scales
@@ -221,7 +221,7 @@ end
 
 # Two 32-vector blocks per pass through the AVX-512 pair kernel, falling
 # back to the single-block AVX2 kernel for a leftover tail block.
-function _scan_blocks_avx512!(topk::TopK, prep::PreparedLut, ctx::ScanCtx,
+function _scan_blocks_avx512!(topk, prep::PreparedLut, ctx::ScanCtx,
                               bfirst::Int, blast::Int, mask::M,
                               out::Vector{Float32}) where {M}
     table = prep.table
@@ -261,7 +261,7 @@ function _scan_blocks_avx512!(topk::TopK, prep::PreparedLut, ctx::ScanCtx,
     nothing
 end
 
-@inline function _scan_blocks!(topk::TopK, prep::PreparedLut, ctx::ScanCtx,
+@inline function _scan_blocks!(topk, prep::PreparedLut, ctx::ScanCtx,
                                bfirst::Int, blast::Int, mask::M,
                                out::Vector{Float32}) where {M}
     if HAS_AVX512BW
@@ -309,6 +309,47 @@ function LutWorkspace(dim::Int, bits::Int)
                  Vector{Float32}(undef, 64), Vector{Float32}(undef, 64))
 end
 
+# Fill `q` with the rotated, TQ+-inverse-calibrated query (using `rot` as
+# scratch) and return the TQ+ bias correction.
+function _rotate_query!(index::TurboQuantIndex, qrow::AbstractVector{Float32},
+                        q::Vector{Float32}, rot::Vector{Float32})
+    dim = index.dim
+    @inbounds for d in 1:dim
+        q[d] = qrow[d]
+    end
+    apply_scaled_into!(index.rotation::Rotation, q, 1.0f0, q, rot)
+    bias_corr = 0.0f0
+    if !isempty(index.tqplus_shift)
+        shift = index.tqplus_shift
+        scale_tq = index.tqplus_scale
+        bc = 0.0
+        @inbounds for d in 1:dim
+            bc -= Float64(q[d]) * Float64(shift[d])
+            q[d] = q[d] / scale_tq[d]
+        end
+        bias_corr = Float32(bc)
+    end
+    bias_corr
+end
+
+# Fill the classic query tables from a calibrated query `q`, folding the
+# TQ+ bias correction into the LUT bias.
+function _lut_from_query!(index::TurboQuantIndex, q::Vector{Float32},
+                          sc::LutScratch, table::Vector{UInt8},
+                          comb::Vector{UInt8}, bias_corr::Float32)
+    dim = index.dim
+    bits = index.bit_width
+    ng = n_byte_groups(dim, bits)
+    scale, bias = build_query_lut!(table, sc, q, index.centroids, bits, dim)
+    # The 256-entry combined table per byte group is the scalar kernel's
+    # input only; hosts with nibble kernels never read it, so they skip
+    # building it entirely (at dim 768 / 4-bit that is ~100 KB per query).
+    if !uses_nibble_kernels()
+        _build_comb!(comb, table, ng)
+    end
+    PreparedLut(table, comb, scale, bias + bias_corr, ng)
+end
+
 """
     _prepare_lut!(index, qrow, q, rot, sc, table, comb) -> PreparedLut
 
@@ -320,33 +361,8 @@ function _prepare_lut!(index::TurboQuantIndex, qrow::AbstractVector{Float32},
                        q::Vector{Float32}, rot::Vector{Float32},
                        sc::LutScratch, table::Vector{UInt8},
                        comb::Vector{UInt8})
-    dim = index.dim
-    bits = index.bit_width
-    ng = n_byte_groups(dim, bits)
-    @inbounds for d in 1:dim
-        q[d] = qrow[d]
-    end
-    apply_scaled_into!(index.rotation::Rotation, q, 1.0f0, q, rot)
-    bias_corr = 0.0f0
-    calibrated = !isempty(index.tqplus_shift)
-    if calibrated
-        shift = index.tqplus_shift
-        scale_tq = index.tqplus_scale
-        bc = 0.0
-        @inbounds for d in 1:dim
-            bc -= Float64(q[d]) * Float64(shift[d])
-            q[d] = q[d] / scale_tq[d]
-        end
-        bias_corr = Float32(bc)
-    end
-    scale, bias = build_query_lut!(table, sc, q, index.centroids, bits, dim)
-    # The 256-entry combined table per byte group is the scalar kernel's
-    # input only; hosts with nibble kernels never read it, so they skip
-    # building it entirely (at dim 768 / 4-bit that is ~100 KB per query).
-    if !uses_nibble_kernels()
-        _build_comb!(comb, table, ng)
-    end
-    PreparedLut(table, comb, scale, bias + bias_corr, ng)
+    bias_corr = _rotate_query!(index, qrow, q, rot)
+    _lut_from_query!(index, q, sc, table, comb, bias_corr)
 end
 
 """Allocating one-shot `_prepare_lut!`: fresh buffers for a single query."""
@@ -433,24 +449,26 @@ function single_query_parallelizes_masked(n_vectors::Integer,
     allowed >= SINGLE_QUERY_PARALLEL_MIN_BLOCKS
 end
 
-function _collect_one!(index::TurboQuantIndex, prep::PreparedLut, k::Int,
-                       block_parallel::Bool,
-                       mask::Union{Nothing,Vector{UInt64}},
-                       out::Vector{Float32})
-    ctx = ScanCtx(index)
-    topk = TopK(k)
-    # A selective mask leaves few blocks to visit: keep the scan on the
-    # calling thread rather than paying the pool handoff.
-    allowed = _allowed_blocks(mask, index.n_blocks)
+# Scan one query's tables into collector `h` (TopK or Shortlist),
+# splitting the block axis across workers when the caller allows it and
+# the mask leaves at least the parallel gate's worth of blocks. A
+# selective mask leaves few blocks to visit, so it stays on the calling
+# thread rather than paying the pool handoff.
+function _collect_scan!(ctx::ScanCtx, prep::PreparedLut, h::H,
+                        block_parallel::Bool,
+                        mask::Union{Nothing,Vector{UInt64}},
+                        out::Vector{Float32}) where {H}
+    nb = n_blocks(ctx.n)
+    allowed = _allowed_blocks(mask, nb)
     if block_parallel && Threads.nthreads() > 1 &&
        allowed >= SINGLE_QUERY_PARALLEL_MIN_BLOCKS
-        nt = min(Threads.nthreads(), index.n_blocks)
-        stride = cld(index.n_blocks, nt)
-        results = [TopK(k) for _ in 1:nt]
+        nt = min(Threads.nthreads(), nb)
+        stride = cld(nb, nt)
+        results = [_collector_like(h) for _ in 1:nt]
         tasks = Task[]
         for t in 1:nt
             b0 = (t - 1) * stride
-            b1 = min(b0 + stride, index.n_blocks)
+            b1 = min(b0 + stride, nb)
             b0 >= b1 && continue
             r = results[t]
             push!(tasks,
@@ -461,12 +479,20 @@ function _collect_one!(index::TurboQuantIndex, prep::PreparedLut, k::Int,
         end
         foreach(wait, tasks)
         for t in 1:nt
-            results[t].size > 0 && merge_topk!(topk, results[t])
+            results[t].size > 0 && _merge_collector!(h, results[t])
         end
     else
-        _scan_blocks!(topk, prep, ctx, 0, index.n_blocks, mask, out)
+        _scan_blocks!(h, prep, ctx, 0, nb, mask, out)
     end
-    sorted_results(topk)
+    h
+end
+
+function _collect_one!(index::TurboQuantIndex, prep::PreparedLut, k::Int,
+                       block_parallel::Bool,
+                       mask::Union{Nothing,Vector{UInt64}},
+                       out::Vector{Float32})
+    h = _collect_scan!(ScanCtx(index), prep, TopK(k), block_parallel, mask, out)
+    sorted_results(h)
 end
 
 function _search_one!(index::TurboQuantIndex, qrow::AbstractVector{Float32}, k::Int,
@@ -671,7 +697,7 @@ function _search_batch!(index::TurboQuantIndex, queries::AbstractMatrix{Float32}
 end
 
 """
-    search(index, queries, k; mask = nothing) -> (scores, indices)
+    search(index, queries, k; mask = nothing, staged = false) -> (scores, indices)
 
 Top-`k` nearest slots for each of the `nq × dim` `Float32` query rows.
 Returns `nq × k_eff` matrices, `k_eff = min(k, length(index))`, sorted
@@ -681,9 +707,23 @@ by descending score within each row.
 `true` slots contribute, and `k_eff = min(k, length(index), count(mask))`.
 The index is asked for exactly `k_eff` results — there is no masked
 over-fetch.
+
+`staged = true` opts into the staged search (2- and 4-bit indexes with
+at least 32,768 allowed slots): a sign-plane prefilter selects a
+shortlist of `max(384, 16k)` (2-bit) or `max(256, 20k)` /
+`max(256, 16k)` for `k >= 64` (4-bit) candidates, then those candidates
+are rescored with the exhaustive scan's exact arithmetic. Every returned
+score is bit-identical to the exhaustive scan's score for that slot; the
+set of returned slots is approximate, because a vector outside the
+shortlist cannot come back. On embeddings with geometric structure it
+closely tracks the exhaustive scan; on structureless data it may differ.
+It falls back to the exhaustive scan for bit width 3, below the size
+threshold, or when the shortlist cannot narrow the allowed slots.
+`staged = false` (default) is the exact exhaustive scan.
 """
 function search(index::TurboQuantIndex, queries::AbstractMatrix{Float32}, k::Integer;
-                mask::Union{Nothing,AbstractVector{Bool}} = nothing)
+                mask::Union{Nothing,AbstractVector{Bool}} = nothing,
+                staged::Bool = false)
     k >= 0 || throw(ArgumentError("k must be nonnegative, got $k"))
     dim = index.dim
     nq = size(queries, 1)
@@ -711,27 +751,34 @@ function search(index::TurboQuantIndex, queries::AbstractMatrix{Float32}, k::Int
     scores = Matrix{Float32}(undef, nq, k_eff)
     indices = Matrix{Int}(undef, nq, k_eff)
     k_eff == 0 && return (scores, indices)
-    _search_batch!(index, queries, k_eff, pmask, scores, indices, nq)
+    if staged && _staged_applies(index.bit_width, n_allowed, k_eff)
+        _search_batch_staged!(index, queries, k_eff, pmask, scores, indices, nq)
+    else
+        _search_batch!(index, queries, k_eff, pmask, scores, indices, nq)
+    end
     (scores, indices)
 end
 
 function search(index::TurboQuantIndex, queries::AbstractMatrix{Float32}, k::Integer,
-                mask::AbstractVector{Bool})
-    search(index, queries, k; mask = mask)
+                mask::AbstractVector{Bool}; staged::Bool = false)
+    search(index, queries, k; mask = mask, staged = staged)
 end
 
 function search(index::TurboQuantIndex, queries::AbstractMatrix{<:Real}, k::Integer;
-                mask::Union{Nothing,AbstractVector{Bool}} = nothing)
-    search(index, Float32.(queries), k; mask = mask)
+                mask::Union{Nothing,AbstractVector{Bool}} = nothing,
+                staged::Bool = false)
+    search(index, Float32.(queries), k; mask = mask, staged = staged)
 end
 
 """Single-query convenience: returns `1 × k_eff` matrices."""
 function search(index::TurboQuantIndex, q::AbstractVector{Float32}, k::Integer;
-                mask::Union{Nothing,AbstractVector{Bool}} = nothing)
-    search(index, reshape(q, 1, :), k; mask = mask)
+                mask::Union{Nothing,AbstractVector{Bool}} = nothing,
+                staged::Bool = false)
+    search(index, reshape(q, 1, :), k; mask = mask, staged = staged)
 end
 
 function search(index::TurboQuantIndex, q::AbstractVector{<:Real}, k::Integer;
-                mask::Union{Nothing,AbstractVector{Bool}} = nothing)
-    search(index, reshape(Float32.(q), 1, :), k; mask = mask)
+                mask::Union{Nothing,AbstractVector{Bool}} = nothing,
+                staged::Bool = false)
+    search(index, reshape(Float32.(q), 1, :), k; mask = mask, staged = staged)
 end

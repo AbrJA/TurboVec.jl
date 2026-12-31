@@ -168,3 +168,77 @@ function build_query_lut!(table::Vector{UInt8}, sc::LutScratch,
 
     (scale, bias)
 end
+
+# One 16-entry sign sub-table: entry `n` is the sum of ±q over the four
+# coordinates, where bit 3 of `n` is the first coordinate's sign (+ on a
+# set bit) down to bit 0 for the fourth.
+@inline function _sign_sub!(vals::Vector{Float32}, base::Int,
+                            q::AbstractVector{Float32}, d0::Int)
+    lo_min = typemax(Float32)
+    lo_max = -typemax(Float32)
+    @inbounds for n in 0:15
+        s = 0.0f0
+        for k in 0:3
+            bit = (n >> (3 - k)) & 1
+            s += bit == 1 ? q[d0 + k] : -q[d0 + k]
+        end
+        vals[base + n] = s
+        s < lo_min && (lo_min = s)
+        s > lo_max && (lo_max = s)
+    end
+    (lo_min, lo_max)
+end
+
+"""
+    build_sign_lut!(table, vals, q_rot_row, dim) -> (scale, bias)
+
+Fill the sign-plane nibble table `table` (32 entries per 8-dimension
+byte group) from the calibrated query `q_rot_row`, quantised to u8 with
+the same shared-minimum / per-query-scale scheme as the classic LUT.
+`vals` is a 32-element scratch buffer. The entry for a nibble is the sum
+of the query coordinates with their code sign bits (+ on a set bit), an
+estimate of the score used only to rank the staged shortlist.
+"""
+function build_sign_lut!(table::Vector{UInt8}, vals::Vector{Float32},
+                         q::AbstractVector{Float32}, dim::Int)
+    nsg = dim ÷ 8
+    max_span = 0.0f0
+    bias = 0.0f0
+    for g in 0:(nsg - 1)
+        d0 = 8g + 1
+        lo_min, lo_max = _sign_sub!(vals, 1, q, d0)
+        hi_min, hi_max = _sign_sub!(vals, 17, q, d0 + 4)
+        bias += lo_min + hi_min
+        ls = lo_max - lo_min
+        hs = hi_max - hi_min
+        ls > max_span && (max_span = ls)
+        hs > max_span && (max_span = hs)
+    end
+
+    max_lut = 127.0f0
+    scale = max_span > 0.0f0 ? max_span / max_lut : 1.0f0
+    if scale >= floatmin(Float32)
+        inv_scale = 1.0f0 / scale
+    else
+        scale = 1.0f0
+        inv_scale = 1.0f0
+    end
+
+    for g in 0:(nsg - 1)
+        d0 = 8g + 1
+        lo_min, _ = _sign_sub!(vals, 1, q, d0)
+        hi_min, _ = _sign_sub!(vals, 17, q, d0 + 4)
+        @inbounds for sub in 0:1
+            m = sub == 0 ? lo_min : hi_min
+            for e in 0:15
+                v = vals[sub * 16 + e + 1]
+                r = round_half_away_f32((v - m) * inv_scale)
+                isnan(r) && (r = 0.0f0)
+                r = clamp(r, 0.0f0, max_lut)
+                table[g * 32 + sub * 16 + e + 1] = UInt8(trunc(r))
+            end
+        end
+    end
+
+    (scale, bias)
+end

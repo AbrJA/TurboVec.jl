@@ -103,10 +103,10 @@ function _first_invalid_matrix(X::AbstractMatrix{Float32}, dim::Int)
             for c in (clo - 1):(chi - 1)
                 dlo = c * cols_per_chunk + 1
                 dhi = min(dlo + cols_per_chunk - 1, dim)
-                i, d, x = _first_invalid_columns(X, n, dlo, dhi)
-                best_i[c + 1] = i
-                best_d[c + 1] = d
-                best_x[c + 1] = x
+                ci, cd, cx = _first_invalid_columns(X, n, dlo, dhi)
+                best_i[c + 1] = ci
+                best_d[c + 1] = cd
+                best_x[c + 1] = cx
             end
         end
         gi = typemax(Int)
@@ -139,9 +139,9 @@ function _first_invalid_flat(values::AbstractVector{Float32}, max_magnitude::Flo
             for c in (clo - 1):(chi - 1)
                 lo = c * VALIDATE_CHUNK + 1
                 hi = min(lo + VALIDATE_CHUNK - 1, len)
-                @inbounds for i in lo:hi
-                    if !(abs(values[i]) < max_magnitude)
-                        hits[c + 1] = i
+                @inbounds for idx in lo:hi
+                    if !(abs(values[idx]) < max_magnitude)
+                        hits[c + 1] = idx
                         break
                     end
                 end

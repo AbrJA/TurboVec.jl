@@ -13,6 +13,7 @@ mutable struct TurboQuantIndex
     rotation::Union{Nothing,Rotation}
     boundaries::Vector{Float32}
     centroids::Vector{Float32}
+    sign_planes::Union{Nothing,Vector{UInt8}}  # staged-search sign cache
 end
 
 function _check_bit_width(bit_width::Integer)
@@ -30,7 +31,7 @@ end
 function _empty_index(dim::Int, bit_width::Int, boundaries::Vector{Float32},
                       centroids::Vector{Float32}, rotation::Union{Nothing,Rotation})
     TurboQuantIndex(dim, bit_width, 0, 0, UInt8[], Float32[], Float32[], Float32[],
-                    rotation, boundaries, centroids)
+                    rotation, boundaries, centroids, nothing)
 end
 
 """
@@ -143,6 +144,7 @@ function add!(index::TurboQuantIndex, X::AbstractMatrix{Float32})
     _commit_geometry!(index, dim)
     _validate_input(X, dim)
 
+    index.sign_planes = nothing
     old_n = index.n
     _grow_codes!(index, old_n + n)
 
@@ -235,6 +237,7 @@ function calibrate!(index::TurboQuantIndex, sample::AbstractMatrix{Float32})
     end
 
     if index.n > 0
+        index.sign_planes = nothing
         _reencode_stored_rows!(index, shift, scale_tq)
     end
     index.tqplus_shift = shift
@@ -389,7 +392,8 @@ function Base.copy(index::TurboQuantIndex)
     TurboQuantIndex(index.dim, index.bit_width, index.n, index.n_blocks,
                     copy(index.codes), copy(index.scales),
                     copy(index.tqplus_shift), copy(index.tqplus_scale),
-                    index.rotation, index.boundaries, index.centroids)
+                    index.rotation, index.boundaries, index.centroids,
+                    index.sign_planes)
 end
 
 """Drop every stored vector and the calibration; keep committed geometry."""
@@ -398,6 +402,7 @@ function Base.empty!(index::TurboQuantIndex)
     empty!(index.scales)
     empty!(index.tqplus_shift)
     empty!(index.tqplus_scale)
+    index.sign_planes = nothing
     index.n = 0
     index.n_blocks = 0
     index
@@ -527,7 +532,7 @@ function from_parts(dim::Integer, bit_width::Integer, n::Integer,
     end
 
     TurboQuantIndex(d, bits, nn, n_blocks(nn), codes, Vector{Float32}(scales),
-                    shift, sc, Rotation(d), boundaries, centroids)
+                    shift, sc, Rotation(d), boundaries, centroids, nothing)
 end
 
 """
@@ -541,6 +546,7 @@ function swap_remove!(index::TurboQuantIndex, slot::Integer)
     (1 <= slot <= index.n) ||
         throw(BoundsError(index, slot))
     last = index.n
+    index.sign_planes = nothing
     ng = n_byte_groups(index.dim, index.bit_width)
     if slot != last
         move_lane!(index.codes, ng, last - 1, slot - 1)
