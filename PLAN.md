@@ -8,6 +8,11 @@ gates. Terms:
 - **P1** — hardening; do before claiming production parity.
 - **P2** — polish and growth; after 1.0 or opportunistically.
 
+**Status:** Phase 0 (C1–C5) has landed in commits `b529db4..7a41c43`
+(+ formatter follow-up). All five items verified with the full suite,
+bounds/depwarn hardening run, JET, formatter, Aqua, and `dev/validate.jl`.
+Phases 1–2 remain open.
+
 Every batch ends with the full verification battery from `AGENTS.md`:
 
 ```bash
