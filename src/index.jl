@@ -168,22 +168,20 @@ function _encode_rows!(index::TurboQuantIndex, X::AbstractMatrix{Float32},
                        old_n::Int, n::Int, rot::Rotation, ctx::EncodeCtx,
                        ::Val{CAL}) where {CAL}
     dim = ctx.dim
-    @sync for (lo, hi) in _parallel_ranges(n)
-        Threads.@spawn begin
-            src = Vector{Float32}(undef, dim)
-            scratch = Vector{Float32}(undef, dim)
-            dst = Vector{Float32}(undef, dim)
-            for i in lo:hi
-                @inbounds for d in 1:dim
-                    src[d] = X[i, d]
-                end
-                nrm = simd_norm(src, dim)
-                inv = nrm > MIN_INPUT_NORM ? 1.0f0 / nrm : 0.0f0
-                apply_scaled_into!(rot, src, inv, dst, scratch)
-                index.scales[old_n + i] = quantize_scale_pack!(index.codes,
-                                                               old_n + i - 1, dst,
-                                                               ctx, nrm, Val(CAL))
+    _parallel_for(n) do lo, hi
+        src = Vector{Float32}(undef, dim)
+        scratch = Vector{Float32}(undef, dim)
+        dst = Vector{Float32}(undef, dim)
+        for i in lo:hi
+            @inbounds for d in 1:dim
+                src[d] = X[i, d]
             end
+            nrm = simd_norm(src, dim)
+            inv = nrm > MIN_INPUT_NORM ? 1.0f0 / nrm : 0.0f0
+            apply_scaled_into!(rot, src, inv, dst, scratch)
+            index.scales[old_n + i] = quantize_scale_pack!(index.codes,
+                                                           old_n + i - 1, dst,
+                                                           ctx, nrm, Val(CAL))
         end
     end
     nothing
@@ -258,26 +256,24 @@ function _reencode_stored_rows!(index::TurboQuantIndex, new_shift::Vector{Float3
     old_shift = calibrated_old ? index.tqplus_shift : nothing
     old_inv = calibrated_old ? (1.0f0 ./ index.tqplus_scale) : nothing
     ctx = EncodeCtx(index, new_shift, new_scale)
-    @sync for (lo, hi) in _parallel_ranges(n)
-        Threads.@spawn begin
-            codes = Vector{UInt8}(undef, dim)
-            recon = Vector{Float32}(undef, dim)
-            for i in lo:hi
-                extract_codes_lane!(codes, index.codes, i - 1, dim, bits)
-                sumsq = 0.0
-                @inbounds for d in 1:dim
-                    code = Int(codes[d])
-                    x = calibrated_old ?
-                        (index.centroids[code + 1] * old_inv[d] - old_shift[d]) :
-                        (index.centroids[code + 1] * 1.0f0 - 0.0f0)
-                    recon[d] = x
-                    xf = Float64(x)
-                    sumsq += xf * xf
-                end
-                norm = Float32(Float64(index.scales[i]) * sumsq)
-                index.scales[i] = quantize_scale_pack!(index.codes, i - 1, recon,
-                                                       ctx, norm, Val(true))
+    _parallel_for(n) do lo, hi
+        codes = Vector{UInt8}(undef, dim)
+        recon = Vector{Float32}(undef, dim)
+        for i in lo:hi
+            extract_codes_lane!(codes, index.codes, i - 1, dim, bits)
+            sumsq = 0.0
+            @inbounds for d in 1:dim
+                code = Int(codes[d])
+                x = calibrated_old ?
+                    (index.centroids[code + 1] * old_inv[d] - old_shift[d]) :
+                    (index.centroids[code + 1] * 1.0f0 - 0.0f0)
+                recon[d] = x
+                xf = Float64(x)
+                sumsq += xf * xf
             end
+            norm = Float32(Float64(index.scales[i]) * sumsq)
+            index.scales[i] = quantize_scale_pack!(index.codes, i - 1, recon,
+                                                   ctx, norm, Val(true))
         end
     end
     nothing
@@ -402,13 +398,13 @@ end
 """
     codebook_for_write(index) -> (; boundaries, centroids)
 
-The codebook arrays a file embeds. Populated indexes return the real
-Lloyd-Max codebook; lazy or empty ones return correctly-sized zero
-placeholders, which loaders ignore.
+The codebook arrays a file embeds. Committed indexes — populated or
+empty — return the canonical Lloyd-Max codebook; a lazy index returns
+correctly-sized zero placeholders (its image carries no codebook).
 """
 function codebook_for_write(index::TurboQuantIndex)
     n_levels = 1 << index.bit_width
-    (index.dim == 0 || index.n == 0) &&
+    index.dim == 0 &&
         return (boundaries = zeros(Float32, n_levels - 1),
                 centroids = zeros(Float32, n_levels))
     codebook(index.bit_width, index.dim)
@@ -429,18 +425,16 @@ function packed_codes(index::TurboQuantIndex)
     bpp = dim ÷ 8
     bytes_per_row = bits * bpp
     out = zeros(UInt8, bytes_per_row * index.n)
-    @sync for (lo, hi) in _parallel_ranges(index.n)
-        Threads.@spawn begin
-            codes = Vector{UInt8}(undef, dim)
-            for v in lo:hi
-                extract_codes_lane!(codes, index.codes, v - 1, dim, bits)
-                base = (v - 1) * bytes_per_row
-                @inbounds for c in 0:(bpp - 1)
-                    for k in 0:7
-                        code = codes[8c + k + 1]
-                        for p in 0:(bits - 1)
-                            out[base + p * bpp + c + 1] |= ((code >> p) & 0x1) << (7 - k)
-                        end
+    _parallel_for(index.n) do lo, hi
+        codes = Vector{UInt8}(undef, dim)
+        for v in lo:hi
+            extract_codes_lane!(codes, index.codes, v - 1, dim, bits)
+            base = (v - 1) * bytes_per_row
+            @inbounds for c in 0:(bpp - 1)
+                for k in 0:7
+                    code = codes[8c + k + 1]
+                    for p in 0:(bits - 1)
+                        out[base + p * bpp + c + 1] |= ((code >> p) & 0x1) << (7 - k)
                     end
                 end
             end
@@ -506,23 +500,21 @@ function from_parts(dim::Integer, bit_width::Integer, n::Integer,
     boundaries, centroids = codebook(bits, d)
     codes = zeros(UInt8, blocked_len(nn, bits, d))
     bpp = d ÷ 8
-    @sync for (lo, hi) in _parallel_ranges(nn)
-        Threads.@spawn begin
-            buf = Vector{UInt8}(undef, d)
-            for v in lo:hi
-                base = (v - 1) * bytes_per_row
-                @inbounds for c in 0:(bpp - 1)
-                    for k in 0:7
-                        code = 0x00
-                        for p in 0:(bits - 1)
-                            bit = (packed[base + p * bpp + c + 1] >> (7 - k)) & 0x1
-                            code |= bit << p
-                        end
-                        buf[8c + k + 1] = code
+    _parallel_for(nn) do lo, hi
+        buf = Vector{UInt8}(undef, d)
+        for v in lo:hi
+            base = (v - 1) * bytes_per_row
+            @inbounds for c in 0:(bpp - 1)
+                for k in 0:7
+                    code = 0x00
+                    for p in 0:(bits - 1)
+                        bit = (packed[base + p * bpp + c + 1] >> (7 - k)) & 0x1
+                        code |= bit << p
                     end
+                    buf[8c + k + 1] = code
                 end
-                write_codes_lane!(codes, v - 1, buf, d, bits)
             end
+            write_codes_lane!(codes, v - 1, buf, d, bits)
         end
     end
 

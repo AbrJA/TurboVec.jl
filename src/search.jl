@@ -337,10 +337,9 @@ function _search_one!(index::TurboQuantIndex, qrow::AbstractVector{Float32}, k::
     if block_parallel && Threads.nthreads() > 1 && single_query_parallelizes(index.n)
         nt = min(Threads.nthreads(), index.n_blocks)
         stride = cld(index.n_blocks, nt)
-        results = Vector{TopK}(undef, nt)
+        results = [TopK(k) for _ in 1:nt]
         tasks = Task[]
         for t in 1:nt
-            results[t] = TopK(k)
             b0 = (t - 1) * stride
             b1 = min(b0 + stride, index.n_blocks)
             b0 >= b1 && continue

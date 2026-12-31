@@ -160,8 +160,10 @@ function _read_header(io::IO, crc::Ref{UInt32})
 end
 
 function _write_index_body(io::IO, crc::Ref{UInt32}, index::TurboQuantIndex)
-    _write_crc(io, crc, index.centroids)
-    _write_crc(io, crc, index.boundaries)
+    index.dim == 0 && return nothing
+    cb = codebook_for_write(index)
+    _write_crc(io, crc, cb.centroids)
+    _write_crc(io, crc, cb.boundaries)
     if !isempty(index.tqplus_shift)
         _write_crc(io, crc, index.tqplus_shift)
         _write_crc(io, crc, index.tqplus_scale)
