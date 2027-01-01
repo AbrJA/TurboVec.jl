@@ -23,7 +23,7 @@ no k-means training, no index rebuilds as your corpus grows.
 | 🆔 **Stable ids** | `IdMapIndex` maps results back to your own `UInt64` ids, with O(1) removal |
 | 💾 **Durable** | atomic, fsynced snapshots — reload and get identical results |
 | 🔒 **Local** | pure Julia, no service, nothing leaves your machine |
-| ✅ **Trustworthy** | bit-identical to the Rust reference for encode; 1924 tests; Aqua-clean |
+| ✅ **Trustworthy** | bit-identical to the Rust reference for encode; 2059 tests; Aqua-clean |
 
 ## 🚀 Quick start
 
@@ -93,7 +93,10 @@ Need bytes instead of files (a database column, a cache)? Use `to_bytes` / `from
 | search (batch) | ~0.34 ms/query | ~0.21 ms/query |
 
 That's within ~1.6–2.4× of the hand-tuned Rust kernels, with encode on par at 16 threads;
-single queries cost ~3.5 ms since they cannot share code reads across queries.
+single queries cost ~3.5 ms since they cannot share code reads across queries. On 4-bit
+indexes with a large corpus and small `k`, opt-in `search(...; staged = true)` prefilters
+on a cached sign plane and rescores exactly: 100k × 768, `k = 10` batch search goes from
+0.27 to 0.20 ms/query at 16 threads, with bit-identical scores (ids approximate).
 Full tables, methodology and the bit-exactness story: [Validation & development](docs/src/validation.md).
 
 ## 🧠 How it works (30 seconds)

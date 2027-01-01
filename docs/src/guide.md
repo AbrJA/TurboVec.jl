@@ -37,17 +37,22 @@ scores, ids = search(idmap, Q, 10; allowlist = allowed_ids)
 
 ## Staged search (opt-in)
 
-`search(index, Q, k; staged = true)` uses a sign-plane prefilter on 2- and 4-bit indexes
-with at least 32,768 allowed slots: a one-bit-per-coordinate sign plane of the codes is
-scanned first (a quarter of the 4-bit code bytes, half of the 2-bit bytes) to keep the best
-`max(384, 16k)` (2-bit) or `max(256, 20k)` / `max(256, 16k)` for `k >= 64` (4-bit)
-candidates, which are then rescored with the classic kernels. Returned scores are
-bit-identical to the exhaustive scan's; the set of returned slots is approximate (a vector
-outside the shortlist cannot come back). It closely tracks the exhaustive scan on
-structured embeddings and differs more on structureless data. It falls back to the
-exhaustive scan for bit width 3, below the size gate, or when the shortlist cannot narrow.
-The default `staged = false` is the exact exhaustive scan. The sign plane is cached on the
-index and invalidated by every mutation.
+`search(index, Q, k; staged = true)` uses a sign-plane prefilter on 4-bit indexes with at
+least 32,768 allowed slots and a shortlist of `max(256, 20k)` (`max(256, 16k)` from
+`k = 64`) at most 1/128 of them: a one-bit-per-coordinate sign plane of the codes (a
+quarter of the 4-bit code bytes) is scanned first to keep that shortlist, which is then
+rescored with the classic kernels. Returned scores are bit-identical to the exhaustive
+scan's; the set of returned slots is approximate (a vector outside the shortlist cannot
+come back). It closely tracks the exhaustive scan on structured embeddings and differs
+more on structureless data. It falls back to the exhaustive scan for bit widths 2 and 3,
+below the size threshold, and when the shortlist is too large a share of the index (large
+`k` or a sparse mask). The default `staged = false` is the exact exhaustive scan. The sign
+plane is cached on the index and invalidated by every mutation.
+
+Measured at 100k × 768, 4-bit, `k = 10` (16 threads, batch of 100): batch search drops
+from 0.27 ms/query to 0.20 ms/query (single query 1.12 → 0.96 ms). At `k = 64` the
+shortlist no longer pays and the gate keeps the exhaustive scan; 2-bit staged measured
+slower than exhaustive and is gated off.
 
 ## Input validation
 

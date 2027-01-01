@@ -2,7 +2,7 @@
 
 ## Fidelity vs the Rust implementation
 
-This port was validated against `turbovec` 1.0 on the same deterministic corpus:
+This port was validated against `turbovec` 1.1.2 on the same deterministic corpus:
 
 * the ChaCha8 sign/permutation stream is **bit-identical**;
 * the Lloyd–Max codebooks are **bit-identical** for every tested `(bits, dim)`;
@@ -64,6 +64,13 @@ Accepted: the 32-vector blocked code layout with u8 nibble LUTs and integer accu
 AVX2 `vpshufb` and AVX-512BW pair kernels via `Base.llvmcall` with a bit-identical scalar
 fallback; radix-8 block-Hadamard rotation; fused rotate+quantize per row (no `dim × n`
 intermediate); and two queries per code pass (`scan_pair2`), which cut batch search ~1.6x.
+Opt-in staged search (`staged = true`, 4-bit): a sign-plane prefilter over the existing
+nibble kernels, then exact block-kernel rescore of the shortlist (scores bit-identical,
+ids approximate). At 100k × 768, `k = 10`, 16 threads it cuts batch search from 0.27 to
+0.20 ms/query (single 1.12 → 0.96 ms). 2-bit staged measured slower than exhaustive with
+this two-stage rescore and is gated off, as is any shortlist larger than 1/128 of the
+allowed slots (e.g. `k = 64` at 100k). The sign plane is cached on the index and dropped
+by every mutation.
 Per-query LUT preparation now reuses one workspace per worker task and builds the table in
 two passes (the second recomputes each group's values in the same arithmetic order instead
 of materialising the `32 × ng` value matrix): an 8-query batch at dim 768/4-bit costs

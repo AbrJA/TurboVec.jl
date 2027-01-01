@@ -55,7 +55,7 @@ end
     end
 
     @testset "scores are exact for the returned slots" begin
-        for bits in (2, 4)
+        for bits in (4,)
             idx = TurboQuantIndex(dim, bits)
             add!(idx, X)
             se, ie = search(idx, Q, k)
@@ -80,6 +80,11 @@ end
                 @test vec(sr) == ss[r, :] && vec(ir) == is[r, :]
             end
         end
+        # 2-bit staged is gated off: the two-stage rescore measured slower
+        # than the exhaustive scan, so staged=true matches exhaustive.
+        idx2 = TurboQuantIndex(dim, 2)
+        add!(idx2, X)
+        @test search(idx2, Q, k; staged = true) == search(idx2, Q, k)
     end
 
     @testset "masked staged search" begin
@@ -142,8 +147,13 @@ end
         @test !TurboVec._staged_applies(4, 2000, k)
         @test !TurboVec._staged_applies(4, 33_000, n)
         @test TurboVec._staged_applies(4, 33_000, k)
-        @test TurboVec._staged_applies(2, 33_000, k)
+        @test !TurboVec._staged_applies(2, 33_000, k)
+        @test !TurboVec._staged_applies(2, 1_000_000, k)
         @test !TurboVec._staged_applies(3, 33_000, k)
+        # shortlist must be at most 1/128 of the allowed slots
+        @test !TurboVec._staged_applies(4, 33_000, 64)
+        @test !TurboVec._staged_applies(4, 100_000, 64)
+        @test TurboVec._staged_applies(4, 100_000, k)
     end
 
     @testset "concurrent first staged search builds one cache safely" begin

@@ -262,8 +262,10 @@ stores planes, masked single-query splitting counts allowed blocks, and
   exhaustive (`staged = false`) to preserve the exactness contract.
   Divergences from Rust 1.1.2's staged path (documented in
   `docs/src/reference.md`): two stages (no intermediate low-plane
-  ranking), no AVX-512 VNNI/VBMI/GFNI or ARM dotprod/i8mm kernels (so no
-  CPU-feature gate), and no planes persistence in the file format.
+  ranking), 4-bit only (2-bit staged measured slower than exhaustive
+  and is gated off), a shortlist cap (`128 * shortlist_len < n`), no
+  AVX-512 VNNI/VBMI/GFNI or ARM dotprod/i8mm kernels (so no CPU-feature
+  gate), and no planes persistence in the file format.
 * **Not ported (deliberately)**: incremental `sync` (P1-1, own design
   deferred to a later cycle), v8 container / `convert` (single native
   format policy), VNNI/i8mm/GFNI kernels and vector-major/vm8 layouts,

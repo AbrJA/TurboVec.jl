@@ -1,5 +1,8 @@
-# Opt-in staged search: a sign-plane prefilter over 2- and 4-bit codes
-# followed by an exact rescore of the shortlist.
+# Opt-in staged search: a sign-plane prefilter over 4-bit codes followed
+# by an exact rescore of the shortlist. (The 2-bit widths are kept in
+# `_staged_shortlist_len` for parity, but the gate keeps 2-bit on the
+# exhaustive scan: measured there the two-stage rescore costs more than
+# the sign scan saves.)
 #
 # The sign plane is one bit per coordinate — the top bit of each code —
 # packed 8 dimensions per byte and blocked exactly like the code buffer
@@ -29,14 +32,17 @@ end
 """Fewest allowed vectors at which the staged route takes effect."""
 const PLANES_MIN_VECTORS = 32_768
 
-# Whether `staged = true` uses the shortlist route for this search:
-# 2- or 4-bit only, at least PLANES_MIN_VECTORS allowed slots (below
-# that the extra tables and rescore cost more than the scan they save),
-# and a shortlist that actually narrows the allowed set.
+# Whether `staged = true` uses the shortlist route for this search.
+# 4-bit only: at 2 bits the sign scan saves only half the code bytes and
+# the two-stage rescore costs more than that on the hosts measured, so
+# 2-bit stays exhaustive. Requires at least PLANES_MIN_VECTORS allowed
+# slots (below that the extra tables and rescore cost more than the scan
+# they save) and a shortlist at most 1/128 of them: at larger k the
+# shortlist rescans too many candidate blocks to beat the full scan.
 function _staged_applies(bits::Int, n_allowed::Int, k::Int)
-    (bits == 2 || bits == 4) || return false
+    bits == 4 || return false
     n_allowed >= PLANES_MIN_VECTORS || return false
-    _staged_shortlist_len(k, bits) < n_allowed
+    128 * _staged_shortlist_len(k, bits) < n_allowed
 end
 
 const _SIGN_PLANES_LOCK = ReentrantLock()

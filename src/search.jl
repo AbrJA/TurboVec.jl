@@ -708,18 +708,19 @@ by descending score within each row.
 The index is asked for exactly `k_eff` results — there is no masked
 over-fetch.
 
-`staged = true` opts into the staged search (2- and 4-bit indexes with
-at least 32,768 allowed slots): a sign-plane prefilter selects a
-shortlist of `max(384, 16k)` (2-bit) or `max(256, 20k)` /
-`max(256, 16k)` for `k >= 64` (4-bit) candidates, then those candidates
-are rescored with the exhaustive scan's exact arithmetic. Every returned
-score is bit-identical to the exhaustive scan's score for that slot; the
-set of returned slots is approximate, because a vector outside the
-shortlist cannot come back. On embeddings with geometric structure it
-closely tracks the exhaustive scan; on structureless data it may differ.
-It falls back to the exhaustive scan for bit width 3, below the size
-threshold, or when the shortlist cannot narrow the allowed slots.
-`staged = false` (default) is the exact exhaustive scan.
+`staged = true` opts into the staged search on 4-bit indexes with at
+least 32,768 allowed slots: a sign-plane prefilter selects a shortlist
+of `max(256, 20k)` (`max(256, 16k)` from `k = 64`) candidates — at most
+1/128 of the allowed slots — and those candidates are rescored with the
+exhaustive scan's exact arithmetic. Every returned score is
+bit-identical to the exhaustive scan's score for that slot; the set of
+returned slots is approximate, because a vector outside the shortlist
+cannot come back. On embeddings with geometric structure it closely
+tracks the exhaustive scan; on structureless data it may differ. It
+falls back to the exhaustive scan for bit widths 2 and 3, below the size
+threshold, or when the shortlist is too large a share of the index (large
+`k`, or a mask leaving few allowed slots). `staged = false` (default) is
+the exact exhaustive scan.
 """
 function search(index::TurboQuantIndex, queries::AbstractMatrix{Float32}, k::Integer;
                 mask::Union{Nothing,AbstractVector{Bool}} = nothing,

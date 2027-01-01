@@ -13,16 +13,19 @@ moved from `=1.0.0` to `=1.1.2`; the golden encode bytes and exhaustive
 search results are unchanged).
 
 ### Added
-- Opt-in staged search: `search(...; staged = true)` on 2- and 4-bit
-  indexes with at least 32,768 allowed slots scans a cached sign plane
-  first for a shortlist (`max(384, 16k)` at 2 bits; `max(256, 20k)` /
-  `max(256, 16k)` from `k = 64` at 4 bits, the Rust 1.1.2 widths) and
-  rescores it with the classic kernels. Returned scores are bit-identical
-  to the exhaustive scan's; the returned set of slots is approximate.
-  Falls back to exhaustive for 3-bit, below the gate, or when the
-  shortlist cannot narrow. `staged = false` (default) stays exhaustive.
-  The sign-plane cache is invalidated by every mutation, and calibrated
-  indexes use the Rust 1.1.2 sign-query centring.
+- Opt-in staged search: `search(...; staged = true)` on 4-bit indexes
+  with at least 32,768 allowed slots and a shortlist at most 1/128 of
+  them scans a cached sign plane first for a shortlist (`max(256, 20k)`
+  / `max(256, 16k)` from `k = 64`, the Rust 1.1.2 widths) and rescores
+  it with the classic kernels. Returned scores are bit-identical to the
+  exhaustive scan's; the returned set of slots is approximate. 100k ×
+  768, `k = 10`, 16 threads: batch search 0.27 → 0.20 ms/query (single
+  1.12 → 0.96 ms). Falls back to exhaustive for 2- and 3-bit, below the
+  gate, or when the shortlist is too large a share of the index (2-bit
+  staged measured slower than exhaustive and is gated off). `staged =
+  false` (default) stays exhaustive. The sign-plane cache is invalidated
+  by every mutation, and calibrated indexes use the Rust 1.1.2
+  sign-query centring.
 - `single_query_parallelizes_masked(n_vectors, mask = nothing)`: the
   masked single-query pool predicate; selective masks now stay on the
   calling thread (only blocks the mask leaves allowed are counted), as in

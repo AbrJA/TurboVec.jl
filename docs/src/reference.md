@@ -7,7 +7,7 @@
 | `TurboQuantIndex(dim, bits)` | Eager index (`bits ∈ {2,3,4}`, `dim` a positive multiple of 8) |
 | `TurboQuantIndex(bits)` | Lazy index; dim inferred on first non-empty `add!` |
 | `add!(index, X)` | Append `n × dim` `Float32` vectors |
-| `search(index, Q, k; mask = nothing, staged = false)` | `k` nearest slots: `(scores, indices)` `nq × k_eff` (`staged = true` opts into the sign-plane shortlist) |
+| `search(index, Q, k; mask = nothing, staged = false)` | `k` nearest slots: `(scores, indices)` `nq × k_eff` (`staged = true` opts into the 4-bit sign-plane shortlist) |
 | `calibrate!(index, sample)` | Fit TQ+ from a `rows × dim` sample; re-encodes stored rows |
 | `calibration_state(index)` | `:uncalibrated` or `:calibrated` |
 | `is_calibrated(index)` / `calibration(index)` | Predicate / `(; shift, scale)` or `nothing` |
