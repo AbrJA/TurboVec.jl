@@ -6,6 +6,29 @@ All notable changes to TurboVec.jl are documented here. The format follows
 calibration and rotation are part of the file format, any change to them is a
 breaking change.
 
+## [1.1.1] - 2026-12-31
+
+### Changed
+- Batch search on AVX-512BW scores **four queries per code pass**
+  (`scan_quad`, `src/simd.jl`): two blocks' codes are loaded once per
+  group and shuffled against four queries' tables; per-lane u16
+  accumulators flush every 256 groups into exact f32 integer totals
+  (< 2^24) with the classic `scale * Float32(total) + bias` epilogue,
+  so scores stay bit-identical to scalar. Measured (100k × 768, k = 64,
+  nq = 100): 4-bit 2.23 → 1.65 ms/query single-threaded and 0.29 → 0.21
+  at 16 threads; 2-bit 1.16 → 0.93 single-threaded and 0.15 → 0.12 at
+  16 threads; 1536 × 50k 4-bit 1.75 ms/query single-threaded. Batch
+  search is now within ~1.05–1.2× of Rust 1.1.2 at 16 threads on the
+  i7-9800X (Rust runs its classic four-query AVX-512BW kernel there; no
+  VNNI/VBMI, so its staged route is off).
+- Performance tables and the optimization log refreshed against
+  `turbovec 1.1.2` (`dev/bench2.jl` vs `dev/tvbench` on the same host).
+
+### Fixed
+- Staged-search docs now record that after the quad kernel `staged = true`
+  is a single-query win (1.49 → 1.07 ms at 100k × 768, k = 10) and batch
+  parity, rather than a batch win.
+
 ## [1.1.0] - 2026-12-31
 
 Aligned with the Rust crate's 1.1.2 feature set (cross-validation pins

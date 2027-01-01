@@ -1,6 +1,6 @@
 name = "TurboVec"
 uuid = "8b2403ec-d4c2-4d0c-b4c3-07e83daabd07"
-version = "1.1.0"
+version = "1.1.1"
 authors = ["AbrJA <abraham.jaimes.mx@gmail.com>"]
 
 [deps]

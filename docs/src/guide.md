@@ -49,10 +49,10 @@ below the size threshold, and when the shortlist is too large a share of the ind
 `k` or a sparse mask). The default `staged = false` is the exact exhaustive scan. The sign
 plane is cached on the index and invalidated by every mutation.
 
-Measured at 100k × 768, 4-bit, `k = 10` (16 threads, batch of 100): batch search drops
-from 0.27 ms/query to 0.20 ms/query (single query 1.12 → 0.96 ms). At `k = 64` the
-shortlist no longer pays and the gate keeps the exhaustive scan; 2-bit staged measured
-slower than exhaustive and is gated off.
+Measured at 100k × 768, 4-bit, `k = 10`: single query 1.49 → 1.07 ms; batch search is at
+parity with the exhaustive four-query kernel (0.21 vs 0.20–0.21 ms/query at 16 threads).
+At `k = 64` the shortlist no longer pays and the gate keeps the exhaustive scan; 2-bit
+staged measured slower than exhaustive and is gated off.
 
 ## Input validation
 

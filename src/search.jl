@@ -281,10 +281,11 @@ end
 
 """
 Per-worker reusable buffers for batch query preparation. `q`/`rot` and the
-LUT build scratch are shared sequentially by the two queries of a pair;
-each query has its own `table` slot so both tables stay live through a
-paired scan. Buffers are overwritten by `_prepare_lut!`, so a workspace
-must not be shared across concurrent tasks.
+LUT build scratch are shared sequentially by the queries of a chunk; each
+query has its own `table` slot so the tables stay live through a paired
+or quad scan (AVX-512BW holds up to four queries at once; other hosts
+keep the extra slots empty). Buffers are overwritten by `_prepare_lut!`,
+so a workspace must not be shared across concurrent tasks.
 """
 struct LutWorkspace
     q::Vector{Float32}
@@ -292,21 +293,36 @@ struct LutWorkspace
     scratch::LutScratch
     tableA::Vector{UInt8}
     tableB::Vector{UInt8}
+    tableC::Vector{UInt8}
+    tableD::Vector{UInt8}
     combA::Vector{UInt8}
     combB::Vector{UInt8}
+    combC::Vector{UInt8}
+    combD::Vector{UInt8}
     outA::Vector{Float32}
     outB::Vector{Float32}
+    outC::Vector{Float32}
+    outD::Vector{Float32}
 end
 
 function LutWorkspace(dim::Int, bits::Int)
     ng = n_byte_groups(dim, bits)
     # Nibble hosts never build the scalar comb table, so ncomb is 0 there.
     ncomb = uses_nibble_kernels() ? 0 : 256 * ng
+    # Only the AVX-512BW batch path holds four queries at once.
+    nq_tables = HAS_AVX512BW ? 4 : 2
     LutWorkspace(Vector{Float32}(undef, dim), Vector{Float32}(undef, dim),
                  LutScratch(bits),
-                 Vector{UInt8}(undef, 32 * ng), Vector{UInt8}(undef, 32 * ng),
+                 nq_tables == 4 ? Vector{UInt8}(undef, 32 * ng) : UInt8[],
+                 Vector{UInt8}(undef, 32 * ng),
+                 nq_tables == 4 ? Vector{UInt8}(undef, 32 * ng) : UInt8[],
+                 nq_tables == 4 ? Vector{UInt8}(undef, 32 * ng) : UInt8[],
                  Vector{UInt8}(undef, ncomb), Vector{UInt8}(undef, ncomb),
-                 Vector{Float32}(undef, 64), Vector{Float32}(undef, 64))
+                 nq_tables == 4 ? Vector{UInt8}(undef, ncomb) : UInt8[],
+                 nq_tables == 4 ? Vector{UInt8}(undef, ncomb) : UInt8[],
+                 Vector{Float32}(undef, 64), Vector{Float32}(undef, 64),
+                 nq_tables == 4 ? Vector{Float32}(undef, 64) : Float32[],
+                 nq_tables == 4 ? Vector{Float32}(undef, 64) : Float32[])
 end
 
 # Fill `q` with the rotated, TQ+-inverse-calibrated query (using `rot` as
@@ -599,6 +615,98 @@ function _search_two!(index::TurboQuantIndex, qrowA::AbstractVector{Float32},
     (sorted_results(topkA), sorted_results(topkB))
 end
 
+# Four queries per code pass on AVX-512BW: pairs of blocks are scored for
+# all four queries from one code load; an odd trailing block is scored
+# with the single-block AVX2 kernel.
+function _scan_quad_avx512!(topkA::TopK, topkB::TopK, topkC::TopK, topkD::TopK,
+                            prepA::PreparedLut, prepB::PreparedLut,
+                            prepC::PreparedLut, prepD::PreparedLut,
+                            ctx::ScanCtx, n_blocks::Int, mask::M,
+                            outA::Vector{Float32}, outB::Vector{Float32},
+                            outC::Vector{Float32}, outD::Vector{Float32}) where {M}
+    codes = ctx.codes
+    ng = ctx.ng
+    stride = ng * BLOCK
+    n_pair_blocks = n_blocks - (isodd(n_blocks) ? 1 : 0)
+    GC.@preserve codes outA outB outC outD prepA prepB prepC prepD begin
+        pcodes = pointer(codes)
+        pA = pointer(prepA.table)
+        pB = pointer(prepB.table)
+        pC = pointer(prepC.table)
+        pD = pointer(prepD.table)
+        poA = pointer(outA)
+        poB = pointer(outB)
+        poC = pointer(outC)
+        poD = pointer(outD)
+        b = 0
+        while b < n_pair_blocks
+            base_vec = b * BLOCK
+            if M !== Nothing &&
+               !_mask_block_allows(mask, base_vec) &&
+               !_mask_block_allows(mask, base_vec + BLOCK)
+                b += 2
+                continue
+            end
+            scan_quad_avx512!(pcodes + b * stride, pA, pB, pC, pD, ng,
+                              prepA.scale, prepA.bias, prepB.scale, prepB.bias,
+                              prepC.scale, prepC.bias, prepD.scale, prepD.bias,
+                              poA, poB, poC, poD)
+            _insert_lanes!(topkA, outA, 1, base_vec, ctx, mask)
+            _insert_lanes!(topkA, outA, BLOCK + 1, base_vec + BLOCK, ctx, mask)
+            _insert_lanes!(topkB, outB, 1, base_vec, ctx, mask)
+            _insert_lanes!(topkB, outB, BLOCK + 1, base_vec + BLOCK, ctx, mask)
+            _insert_lanes!(topkC, outC, 1, base_vec, ctx, mask)
+            _insert_lanes!(topkC, outC, BLOCK + 1, base_vec + BLOCK, ctx, mask)
+            _insert_lanes!(topkD, outD, 1, base_vec, ctx, mask)
+            _insert_lanes!(topkD, outD, BLOCK + 1, base_vec + BLOCK, ctx, mask)
+            b += 2
+        end
+        if b < n_blocks
+            base_vec = b * BLOCK
+            if M === Nothing || _mask_block_allows(mask, base_vec)
+                scan_block_avx2!(pcodes + b * stride, pA, ng, prepA.scale,
+                                 prepA.bias, poA)
+                scan_block_avx2!(pcodes + b * stride, pB, ng, prepB.scale,
+                                 prepB.bias, poB)
+                scan_block_avx2!(pcodes + b * stride, pC, ng, prepC.scale,
+                                 prepC.bias, poC)
+                scan_block_avx2!(pcodes + b * stride, pD, ng, prepD.scale,
+                                 prepD.bias, poD)
+                _insert_lanes!(topkA, outA, 1, base_vec, ctx, mask)
+                _insert_lanes!(topkB, outB, 1, base_vec, ctx, mask)
+                _insert_lanes!(topkC, outC, 1, base_vec, ctx, mask)
+                _insert_lanes!(topkD, outD, 1, base_vec, ctx, mask)
+            end
+        end
+    end
+    nothing
+end
+
+function _search_quad!(index::TurboQuantIndex, qrowA::AbstractVector{Float32},
+                       qrowB::AbstractVector{Float32},
+                       qrowC::AbstractVector{Float32},
+                       qrowD::AbstractVector{Float32}, k::Int, mask::M,
+                       ws::LutWorkspace) where {M}
+    prepA = _prepare_lut!(index, qrowA, ws.q, ws.rot, ws.scratch,
+                          ws.tableA, ws.combA)
+    prepB = _prepare_lut!(index, qrowB, ws.q, ws.rot, ws.scratch,
+                          ws.tableB, ws.combB)
+    prepC = _prepare_lut!(index, qrowC, ws.q, ws.rot, ws.scratch,
+                          ws.tableC, ws.combC)
+    prepD = _prepare_lut!(index, qrowD, ws.q, ws.rot, ws.scratch,
+                          ws.tableD, ws.combD)
+    ctx = ScanCtx(index)
+    topkA = TopK(k)
+    topkB = TopK(k)
+    topkC = TopK(k)
+    topkD = TopK(k)
+    _scan_quad_avx512!(topkA, topkB, topkC, topkD, prepA, prepB, prepC, prepD,
+                       ctx, index.n_blocks, mask, ws.outA, ws.outB,
+                       ws.outC, ws.outD)
+    (sorted_results(topkA), sorted_results(topkB),
+     sorted_results(topkC), sorted_results(topkD))
+end
+
 # AVX2 twin of the two-query pass: one 32-code block per iteration is
 # scored against both queries, so the codes are read once per pair.
 function _scan_two_avx2!(topkA::TopK, topkB::TopK, prepA::PreparedLut,
@@ -664,6 +772,45 @@ function _search_batch!(index::TurboQuantIndex, queries::AbstractMatrix{Float32}
     if nq == 1
         s1, ix1 = _search_one!(index, view(queries, 1, :), k_eff, true, mask)
         _write_row!(scores, indices, 1, s1, ix1, k_eff)
+    elseif HAS_AVX512BW
+        _parallel_for(cld(nq, 4)) do lo, hi
+            ws = LutWorkspace(index.dim, index.bit_width)
+            for p in lo:hi
+                q1 = 4p - 3
+                if q1 + 3 <= nq
+                    (sA, iA), (sB, iB), (sC, iC), (sD, iD) = _search_quad!(index,
+                                                                           view(queries, q1,
+                                                                                :),
+                                                                           view(queries,
+                                                                                q1 + 1, :),
+                                                                           view(queries,
+                                                                                q1 + 2, :),
+                                                                           view(queries,
+                                                                                q1 + 3, :),
+                                                                           k_eff, mask, ws)
+                    _write_row!(scores, indices, q1, sA, iA, k_eff)
+                    _write_row!(scores, indices, q1 + 1, sB, iB, k_eff)
+                    _write_row!(scores, indices, q1 + 2, sC, iC, k_eff)
+                    _write_row!(scores, indices, q1 + 3, sD, iD, k_eff)
+                else
+                    tailq = q1
+                    if q1 + 1 <= nq
+                        (sA2, iA2), (sB2, iB2) = _search_two!(index, view(queries, q1, :),
+                                                              view(queries, q1 + 1, :),
+                                                              k_eff,
+                                                              mask, ws)
+                        _write_row!(scores, indices, q1, sA2, iA2, k_eff)
+                        _write_row!(scores, indices, q1 + 1, sB2, iB2, k_eff)
+                        tailq = q1 + 2
+                    end
+                    if tailq <= nq
+                        sOne, iOne = _search_one_ws!(index, view(queries, tailq, :),
+                                                     k_eff, mask, ws)
+                        _write_row!(scores, indices, tailq, sOne, iOne, k_eff)
+                    end
+                end
+            end
+        end
     elseif uses_nibble_kernels()
         _parallel_for(cld(nq, 2)) do lo, hi
             ws = LutWorkspace(index.dim, index.bit_width)

@@ -520,6 +520,269 @@ function scan_pair2_avx512!(c0::Ptr{UInt8}, c1::Ptr{UInt8}, la::Ptr{UInt8},
     nothing
 end
 
+# Four queries per code pass on AVX-512BW: two blocks' codes are loaded
+# and nibble-expanded once per group and shuffled against four queries'
+# tables, halving the code stream per query relative to the two-query
+# pair kernel. Per-lane sums accumulate in u16 and flush every 256
+# groups into f32 totals kept in the output buffers (every total is an
+# integer below 2^24, so the f32 sums are exact); the epilogue applies
+# the classic `scale * Float32(total) + bias` per lane, keeping scores
+# bit-identical to the scalar kernel.
+const SCAN_QUAD_IR_AVX512 = """
+declare <64 x i8> @llvm.x86.avx512.pshuf.b.512(<64 x i8>, <64 x i8>)
+define void @scan_quad(ptr %codes, ptr %la, ptr %lb, ptr %lc, ptr %ld,
+                       i64 %ng, float %sa, float %ba, float %sb, float %bb,
+                       float %sc, float %bc, float %sd, float %bd,
+                       ptr %oa, ptr %ob, ptr %oc, ptr %od) #0 {
+entry:
+  store <32 x float> zeroinitializer, ptr %oa, align 4
+  %oA1 = getelementptr float, ptr %oa, i64 32
+  store <32 x float> zeroinitializer, ptr %oA1, align 4
+  store <32 x float> zeroinitializer, ptr %ob, align 4
+  %oB1 = getelementptr float, ptr %ob, i64 32
+  store <32 x float> zeroinitializer, ptr %oB1, align 4
+  store <32 x float> zeroinitializer, ptr %oc, align 4
+  %oC1 = getelementptr float, ptr %oc, i64 32
+  store <32 x float> zeroinitializer, ptr %oC1, align 4
+  store <32 x float> zeroinitializer, ptr %od, align 4
+  %oD1 = getelementptr float, ptr %od, i64 32
+  store <32 x float> zeroinitializer, ptr %oD1, align 4
+  %stride = mul i64 %ng, 32
+  br label %loop
+
+loop:
+  %g = phi i64 [ 0, %entry ], [ %gn, %cont ]
+  %aA0 = phi <32 x i16> [ zeroinitializer, %entry ], [ %aA0c, %cont ]
+  %aA1 = phi <32 x i16> [ zeroinitializer, %entry ], [ %aA1c, %cont ]
+  %aB0 = phi <32 x i16> [ zeroinitializer, %entry ], [ %aB0c, %cont ]
+  %aB1 = phi <32 x i16> [ zeroinitializer, %entry ], [ %aB1c, %cont ]
+  %aC0 = phi <32 x i16> [ zeroinitializer, %entry ], [ %aC0c, %cont ]
+  %aC1 = phi <32 x i16> [ zeroinitializer, %entry ], [ %aC1c, %cont ]
+  %aD0 = phi <32 x i16> [ zeroinitializer, %entry ], [ %aD0c, %cont ]
+  %aD1 = phi <32 x i16> [ zeroinitializer, %entry ], [ %aD1c, %cont ]
+  %off = mul i64 %g, 32
+  %p0 = getelementptr i8, ptr %codes, i64 %off
+  %p1 = getelementptr i8, ptr %p0, i64 %stride
+  %v0 = load <32 x i8>, ptr %p0, align 1
+  %v1 = load <32 x i8>, ptr %p1, align 1
+  %v = shufflevector <32 x i8> %v0, <32 x i8> %v1, <64 x i32> <$_CAT64_MASK>
+  %hi.idx = lshr <64 x i8> %v, splat (i8 4)
+  %lo.idx = and <64 x i8> %v, splat (i8 15)
+  %tA = getelementptr i8, ptr %la, i64 %off
+  %tA2 = getelementptr i8, ptr %tA, i64 16
+  %hAr = load <16 x i8>, ptr %tA, align 1
+  %hAt = shufflevector <16 x i8> %hAr, <16 x i8> poison, <64 x i32> <$_BR16X4_MASK>
+  %lAr = load <16 x i8>, ptr %tA2, align 1
+  %lAt = shufflevector <16 x i8> %lAr, <16 x i8> poison, <64 x i32> <$_BR16X4_MASK>
+  %hhA = call <64 x i8> @llvm.x86.avx512.pshuf.b.512(<64 x i8> %hAt, <64 x i8> %hi.idx)
+  %llA = call <64 x i8> @llvm.x86.avx512.pshuf.b.512(<64 x i8> %lAt, <64 x i8> %lo.idx)
+  %sA = add <64 x i8> %hhA, %llA
+  %sA0 = shufflevector <64 x i8> %sA, <64 x i8> poison, <32 x i32> <$_LO32_MASK>
+  %sA1 = shufflevector <64 x i8> %sA, <64 x i8> poison, <32 x i32> <$_HI32_MASK>
+  %wA0 = zext <32 x i8> %sA0 to <32 x i16>
+  %wA1 = zext <32 x i8> %sA1 to <32 x i16>
+  %aA0n = add <32 x i16> %aA0, %wA0
+  %aA1n = add <32 x i16> %aA1, %wA1
+  %tB = getelementptr i8, ptr %lb, i64 %off
+  %tB2 = getelementptr i8, ptr %tB, i64 16
+  %hBr = load <16 x i8>, ptr %tB, align 1
+  %hBt = shufflevector <16 x i8> %hBr, <16 x i8> poison, <64 x i32> <$_BR16X4_MASK>
+  %lBr = load <16 x i8>, ptr %tB2, align 1
+  %lBt = shufflevector <16 x i8> %lBr, <16 x i8> poison, <64 x i32> <$_BR16X4_MASK>
+  %hhB = call <64 x i8> @llvm.x86.avx512.pshuf.b.512(<64 x i8> %hBt, <64 x i8> %hi.idx)
+  %llB = call <64 x i8> @llvm.x86.avx512.pshuf.b.512(<64 x i8> %lBt, <64 x i8> %lo.idx)
+  %sB = add <64 x i8> %hhB, %llB
+  %sB0 = shufflevector <64 x i8> %sB, <64 x i8> poison, <32 x i32> <$_LO32_MASK>
+  %sB1 = shufflevector <64 x i8> %sB, <64 x i8> poison, <32 x i32> <$_HI32_MASK>
+  %wB0 = zext <32 x i8> %sB0 to <32 x i16>
+  %wB1 = zext <32 x i8> %sB1 to <32 x i16>
+  %aB0n = add <32 x i16> %aB0, %wB0
+  %aB1n = add <32 x i16> %aB1, %wB1
+  %tC = getelementptr i8, ptr %lc, i64 %off
+  %tC2 = getelementptr i8, ptr %tC, i64 16
+  %hCr = load <16 x i8>, ptr %tC, align 1
+  %hCt = shufflevector <16 x i8> %hCr, <16 x i8> poison, <64 x i32> <$_BR16X4_MASK>
+  %lCr = load <16 x i8>, ptr %tC2, align 1
+  %lCt = shufflevector <16 x i8> %lCr, <16 x i8> poison, <64 x i32> <$_BR16X4_MASK>
+  %hhC = call <64 x i8> @llvm.x86.avx512.pshuf.b.512(<64 x i8> %hCt, <64 x i8> %hi.idx)
+  %llC = call <64 x i8> @llvm.x86.avx512.pshuf.b.512(<64 x i8> %lCt, <64 x i8> %lo.idx)
+  %sC = add <64 x i8> %hhC, %llC
+  %sC0 = shufflevector <64 x i8> %sC, <64 x i8> poison, <32 x i32> <$_LO32_MASK>
+  %sC1 = shufflevector <64 x i8> %sC, <64 x i8> poison, <32 x i32> <$_HI32_MASK>
+  %wC0 = zext <32 x i8> %sC0 to <32 x i16>
+  %wC1 = zext <32 x i8> %sC1 to <32 x i16>
+  %aC0n = add <32 x i16> %aC0, %wC0
+  %aC1n = add <32 x i16> %aC1, %wC1
+  %tD = getelementptr i8, ptr %ld, i64 %off
+  %tD2 = getelementptr i8, ptr %tD, i64 16
+  %hDr = load <16 x i8>, ptr %tD, align 1
+  %hDt = shufflevector <16 x i8> %hDr, <16 x i8> poison, <64 x i32> <$_BR16X4_MASK>
+  %lDr = load <16 x i8>, ptr %tD2, align 1
+  %lDt = shufflevector <16 x i8> %lDr, <16 x i8> poison, <64 x i32> <$_BR16X4_MASK>
+  %hhD = call <64 x i8> @llvm.x86.avx512.pshuf.b.512(<64 x i8> %hDt, <64 x i8> %hi.idx)
+  %llD = call <64 x i8> @llvm.x86.avx512.pshuf.b.512(<64 x i8> %lDt, <64 x i8> %lo.idx)
+  %sD = add <64 x i8> %hhD, %llD
+  %sD0 = shufflevector <64 x i8> %sD, <64 x i8> poison, <32 x i32> <$_LO32_MASK>
+  %sD1 = shufflevector <64 x i8> %sD, <64 x i8> poison, <32 x i32> <$_HI32_MASK>
+  %wD0 = zext <32 x i8> %sD0 to <32 x i16>
+  %wD1 = zext <32 x i8> %sD1 to <32 x i16>
+  %aD0n = add <32 x i16> %aD0, %wD0
+  %aD1n = add <32 x i16> %aD1, %wD1
+  %gn = add i64 %g, 1
+  %dof = and i64 %gn, 255
+  %doflush = icmp eq i64 %dof, 0
+  br i1 %doflush, label %flush, label %cont
+
+flush:
+  %fA0i = zext <32 x i16> %aA0n to <32 x i32>
+  %fA0f = uitofp <32 x i32> %fA0i to <32 x float>
+  %oldA0 = load <32 x float>, ptr %oa, align 4
+  %sumA0 = fadd <32 x float> %oldA0, %fA0f
+  store <32 x float> %sumA0, ptr %oa, align 4
+  %fA1i = zext <32 x i16> %aA1n to <32 x i32>
+  %fA1f = uitofp <32 x i32> %fA1i to <32 x float>
+  %oldA1 = load <32 x float>, ptr %oA1, align 4
+  %sumA1 = fadd <32 x float> %oldA1, %fA1f
+  store <32 x float> %sumA1, ptr %oA1, align 4
+  %fB0i = zext <32 x i16> %aB0n to <32 x i32>
+  %fB0f = uitofp <32 x i32> %fB0i to <32 x float>
+  %oldB0 = load <32 x float>, ptr %ob, align 4
+  %sumB0 = fadd <32 x float> %oldB0, %fB0f
+  store <32 x float> %sumB0, ptr %ob, align 4
+  %fB1i = zext <32 x i16> %aB1n to <32 x i32>
+  %fB1f = uitofp <32 x i32> %fB1i to <32 x float>
+  %oldB1 = load <32 x float>, ptr %oB1, align 4
+  %sumB1 = fadd <32 x float> %oldB1, %fB1f
+  store <32 x float> %sumB1, ptr %oB1, align 4
+  %fC0i = zext <32 x i16> %aC0n to <32 x i32>
+  %fC0f = uitofp <32 x i32> %fC0i to <32 x float>
+  %oldC0 = load <32 x float>, ptr %oc, align 4
+  %sumC0 = fadd <32 x float> %oldC0, %fC0f
+  store <32 x float> %sumC0, ptr %oc, align 4
+  %fC1i = zext <32 x i16> %aC1n to <32 x i32>
+  %fC1f = uitofp <32 x i32> %fC1i to <32 x float>
+  %oldC1 = load <32 x float>, ptr %oC1, align 4
+  %sumC1 = fadd <32 x float> %oldC1, %fC1f
+  store <32 x float> %sumC1, ptr %oC1, align 4
+  %fD0i = zext <32 x i16> %aD0n to <32 x i32>
+  %fD0f = uitofp <32 x i32> %fD0i to <32 x float>
+  %oldD0 = load <32 x float>, ptr %od, align 4
+  %sumD0 = fadd <32 x float> %oldD0, %fD0f
+  store <32 x float> %sumD0, ptr %od, align 4
+  %fD1i = zext <32 x i16> %aD1n to <32 x i32>
+  %fD1f = uitofp <32 x i32> %fD1i to <32 x float>
+  %oldD1 = load <32 x float>, ptr %oD1, align 4
+  %sumD1 = fadd <32 x float> %oldD1, %fD1f
+  store <32 x float> %sumD1, ptr %oD1, align 4
+  br label %cont
+
+cont:
+  %aA0c = phi <32 x i16> [ zeroinitializer, %flush ], [ %aA0n, %loop ]
+  %aA1c = phi <32 x i16> [ zeroinitializer, %flush ], [ %aA1n, %loop ]
+  %aB0c = phi <32 x i16> [ zeroinitializer, %flush ], [ %aB0n, %loop ]
+  %aB1c = phi <32 x i16> [ zeroinitializer, %flush ], [ %aB1n, %loop ]
+  %aC0c = phi <32 x i16> [ zeroinitializer, %flush ], [ %aC0n, %loop ]
+  %aC1c = phi <32 x i16> [ zeroinitializer, %flush ], [ %aC1n, %loop ]
+  %aD0c = phi <32 x i16> [ zeroinitializer, %flush ], [ %aD0n, %loop ]
+  %aD1c = phi <32 x i16> [ zeroinitializer, %flush ], [ %aD1n, %loop ]
+  %done = icmp eq i64 %gn, %ng
+  br i1 %done, label %fin, label %loop
+
+fin:
+  %savA = insertelement <32 x float> poison, float %sa, i32 0
+  %savAv = shufflevector <32 x float> %savA, <32 x float> poison, <32 x i32> zeroinitializer
+  %bavA = insertelement <32 x float> poison, float %ba, i32 0
+  %bavAv = shufflevector <32 x float> %bavA, <32 x float> poison, <32 x i32> zeroinitializer
+  %rA0i = zext <32 x i16> %aA0c to <32 x i32>
+  %rA0f = uitofp <32 x i32> %rA0i to <32 x float>
+  %rA0o = load <32 x float>, ptr %oa, align 4
+  %rA0s = fadd <32 x float> %rA0o, %rA0f
+  %mA0 = fmul <32 x float> %rA0s, %savAv
+  %bA0 = fadd <32 x float> %mA0, %bavAv
+  store <32 x float> %bA0, ptr %oa, align 4
+  %rA1i = zext <32 x i16> %aA1c to <32 x i32>
+  %rA1f = uitofp <32 x i32> %rA1i to <32 x float>
+  %rA1o = load <32 x float>, ptr %oA1, align 4
+  %rA1s = fadd <32 x float> %rA1o, %rA1f
+  %mA1 = fmul <32 x float> %rA1s, %savAv
+  %bA1 = fadd <32 x float> %mA1, %bavAv
+  store <32 x float> %bA1, ptr %oA1, align 4
+  %savB = insertelement <32 x float> poison, float %sb, i32 0
+  %savBv = shufflevector <32 x float> %savB, <32 x float> poison, <32 x i32> zeroinitializer
+  %bavB = insertelement <32 x float> poison, float %bb, i32 0
+  %bavBv = shufflevector <32 x float> %bavB, <32 x float> poison, <32 x i32> zeroinitializer
+  %rB0i = zext <32 x i16> %aB0c to <32 x i32>
+  %rB0f = uitofp <32 x i32> %rB0i to <32 x float>
+  %rB0o = load <32 x float>, ptr %ob, align 4
+  %rB0s = fadd <32 x float> %rB0o, %rB0f
+  %mB0 = fmul <32 x float> %rB0s, %savBv
+  %bB0 = fadd <32 x float> %mB0, %bavBv
+  store <32 x float> %bB0, ptr %ob, align 4
+  %rB1i = zext <32 x i16> %aB1c to <32 x i32>
+  %rB1f = uitofp <32 x i32> %rB1i to <32 x float>
+  %rB1o = load <32 x float>, ptr %oB1, align 4
+  %rB1s = fadd <32 x float> %rB1o, %rB1f
+  %mB1 = fmul <32 x float> %rB1s, %savBv
+  %bB1 = fadd <32 x float> %mB1, %bavBv
+  store <32 x float> %bB1, ptr %oB1, align 4
+  %savC = insertelement <32 x float> poison, float %sc, i32 0
+  %savCv = shufflevector <32 x float> %savC, <32 x float> poison, <32 x i32> zeroinitializer
+  %bavC = insertelement <32 x float> poison, float %bc, i32 0
+  %bavCv = shufflevector <32 x float> %bavC, <32 x float> poison, <32 x i32> zeroinitializer
+  %rC0i = zext <32 x i16> %aC0c to <32 x i32>
+  %rC0f = uitofp <32 x i32> %rC0i to <32 x float>
+  %rC0o = load <32 x float>, ptr %oc, align 4
+  %rC0s = fadd <32 x float> %rC0o, %rC0f
+  %mC0 = fmul <32 x float> %rC0s, %savCv
+  %bC0 = fadd <32 x float> %mC0, %bavCv
+  store <32 x float> %bC0, ptr %oc, align 4
+  %rC1i = zext <32 x i16> %aC1c to <32 x i32>
+  %rC1f = uitofp <32 x i32> %rC1i to <32 x float>
+  %rC1o = load <32 x float>, ptr %oC1, align 4
+  %rC1s = fadd <32 x float> %rC1o, %rC1f
+  %mC1 = fmul <32 x float> %rC1s, %savCv
+  %bC1 = fadd <32 x float> %mC1, %bavCv
+  store <32 x float> %bC1, ptr %oC1, align 4
+  %savD = insertelement <32 x float> poison, float %sd, i32 0
+  %savDv = shufflevector <32 x float> %savD, <32 x float> poison, <32 x i32> zeroinitializer
+  %bavD = insertelement <32 x float> poison, float %bd, i32 0
+  %bavDv = shufflevector <32 x float> %bavD, <32 x float> poison, <32 x i32> zeroinitializer
+  %rD0i = zext <32 x i16> %aD0c to <32 x i32>
+  %rD0f = uitofp <32 x i32> %rD0i to <32 x float>
+  %rD0o = load <32 x float>, ptr %od, align 4
+  %rD0s = fadd <32 x float> %rD0o, %rD0f
+  %mD0 = fmul <32 x float> %rD0s, %savDv
+  %bD0 = fadd <32 x float> %mD0, %bavDv
+  store <32 x float> %bD0, ptr %od, align 4
+  %rD1i = zext <32 x i16> %aD1c to <32 x i32>
+  %rD1f = uitofp <32 x i32> %rD1i to <32 x float>
+  %rD1o = load <32 x float>, ptr %oD1, align 4
+  %rD1s = fadd <32 x float> %rD1o, %rD1f
+  %mD1 = fmul <32 x float> %rD1s, %savDv
+  %bD1 = fadd <32 x float> %mD1, %bavDv
+  store <32 x float> %bD1, ptr %oD1, align 4
+  ret void
+}
+
+attributes #0 = { "target-features"="+avx512f,+avx512bw" }
+"""
+
+function scan_quad_avx512!(codes::Ptr{UInt8}, la::Ptr{UInt8}, lb::Ptr{UInt8},
+                           lc::Ptr{UInt8}, ld::Ptr{UInt8}, ng::Int,
+                           sa::Float32, ba::Float32, sb::Float32, bb::Float32,
+                           sc::Float32, bc::Float32, sd::Float32, bd::Float32,
+                           oa::Ptr{Float32}, ob::Ptr{Float32},
+                           oc::Ptr{Float32}, od::Ptr{Float32})
+    Base.llvmcall((SCAN_QUAD_IR_AVX512, "scan_quad"), Cvoid,
+                  Tuple{Ptr{UInt8},Ptr{UInt8},Ptr{UInt8},Ptr{UInt8},Ptr{UInt8},
+                        Int,Float32,Float32,Float32,Float32,Float32,Float32,
+                        Float32,Float32,Ptr{Float32},Ptr{Float32},
+                        Ptr{Float32},Ptr{Float32}},
+                  codes, la, lb, lc, ld, ng,
+                  sa, ba, sb, bb, sc, bc, sd, bd, oa, ob, oc, od)
+    nothing
+end
+
 # ── aarch64 NEON kernels ───────────────────────────────────────────────────
 #
 # Same contract as the AVX2 kernels, one 128-bit lane at a time: each

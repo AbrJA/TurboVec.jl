@@ -16,14 +16,14 @@ no k-means training, no index rebuilds as your corpus grows.
 | | |
 | --- | --- |
 | 🗜️ **8–16× smaller** | 10M vectors at 768 dims: ~31 GB as float32 → **~4 GB at 4-bit**, ~2 GB at 2-bit |
-| ⚡ **Fast** | SIMD AVX2/AVX-512/NEON scan with multi-threaded search: 100k × 768 in ~0.2–0.35 ms per query |
+| ⚡ **Fast** | SIMD AVX2/AVX-512/NEON scan with multi-threaded search: 100k × 768 in ~0.1–0.2 ms per query |
 | 🧠 **No training** | `add!` and the vectors are immediately searchable; ingest grows online |
 | 🎯 **Optional calibration** | `calibrate!` fits *your* data for a recall bump on skewed embeddings |
 | 🔎 **Filtered search** | id allowlists / slot masks are honoured inside the SIMD scan |
 | 🆔 **Stable ids** | `IdMapIndex` maps results back to your own `UInt64` ids, with O(1) removal |
 | 💾 **Durable** | atomic, fsynced snapshots — reload and get identical results |
 | 🔒 **Local** | pure Julia, no service, nothing leaves your machine |
-| ✅ **Trustworthy** | bit-identical to the Rust reference for encode; 2059 tests; Aqua-clean |
+| ✅ **Trustworthy** | bit-identical to the Rust reference for encode; 2159 tests; Aqua-clean |
 
 ## 🚀 Quick start
 
@@ -89,14 +89,17 @@ Need bytes instead of files (a database column, a cache)? Use `to_bytes` / `from
 | | 4-bit | 2-bit |
 | --- | --- | --- |
 | index size | 38 MB | 19 MB |
-| build (`add!`) | ~0.35 s | ~0.29 s |
-| search (batch) | ~0.34 ms/query | ~0.21 ms/query |
+| build (`add!`) | ~0.20 s | ~0.14 s |
+| search (batch) | ~0.21 ms/query | ~0.12 ms/query |
 
-That's within ~1.6–2.4× of the hand-tuned Rust kernels, with encode on par at 16 threads;
-single queries cost ~3.5 ms since they cannot share code reads across queries. On 4-bit
-indexes with a large corpus and small `k`, opt-in `search(...; staged = true)` prefilters
-on a cached sign plane and rescores exactly: 100k × 768, `k = 10` batch search goes from
-0.27 to 0.20 ms/query at 16 threads, with bit-identical scores (ids approximate).
+That's within ~1.05–1.2× of the hand-tuned Rust 1.1.2 kernels at 16 threads (0.10–0.12 vs
+0.10 ms/query at 2-bit, 0.21–0.23 vs 0.18–0.21 at 4-bit) and ~1.2–1.3× single-threaded;
+encode is ~1.6× slower single-threaded and faster at 16 threads on the same host. Batches
+score four queries per code pass on AVX-512BW (two on AVX2/NEON); single queries pay
+~1.5 ms since they cannot share code reads across queries. On 4-bit indexes with a large
+corpus and small `k`, opt-in `search(...; staged = true)` prefilters on a cached sign plane
+and rescores exactly: 100k × 768, `k = 10` single query 1.49 → 1.07 ms with bit-identical
+scores (ids approximate).
 Full tables, methodology and the bit-exactness story: [Validation & development](docs/src/validation.md).
 
 ## 🧠 How it works (30 seconds)

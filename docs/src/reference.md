@@ -77,7 +77,11 @@ The port leans on Julia's own protocol rather than a bespoke API:
   SDOT/SMMLA/i8mm kernel families, and the vector-major / `vm8` / planes in-memory layouts
   those kernels read. AVX-512BW, AVX2 `vpshufb`, and aarch64 NEON `tbl` kernels are ported
   (`src/simd.jl`) with a bit-identical portable scalar fallback, and the opt-in staged route
-  reuses them for its sign-plane scan (`src/staged.jl`);
+  reuses them for its sign-plane scan (`src/staged.jl`). The port adds a
+  four-query AVX-512BW batch kernel (`scan_quad`, no Rust equivalent), and
+  computes the same integer sums and single `scale * Float32(total) + bias`
+  epilogue as the scalar kernel (Rust 1.1.2's AVX2/AVX-512BW kernels flush
+  into f32 with fmadd, which is where the ~1e-6 score difference comes from);
 * warning hooks and the mask-skip telemetry counter;
 * the `try_*` `Result` forms — Julia raises typed exceptions instead (the error surface is
   otherwise mirrored);

@@ -12,6 +12,30 @@ function scalar_topk(idx, prep, comb, bfirst, blast, mask, k)
     h
 end
 
+# Four-query kernel vs four scalar scans, for the given geometries/masks.
+function quad_parity(corpus, dim, bits, n, queries, masks, k = 20)
+    pidx = TurboQuantIndex(dim, bits)
+    add!(pidx, corpus)
+    ctx = TurboVec.ScanCtx(pidx)
+    preps = [TurboVec._prepare_lut(pidx, q, zeros(Float32, dim),
+                                   zeros(Float32, dim)) for q in queries]
+    combs = [TurboVec._build_comb(p.table, p.ng) for p in preps]
+    for mask in masks
+        hs = [TurboVec.TopK(k) for _ in 1:4]
+        outs = [Vector{Float32}(undef, 64) for _ in 1:4]
+        TurboVec._scan_quad_avx512!(hs[1], hs[2], hs[3], hs[4],
+                                    preps[1], preps[2], preps[3], preps[4],
+                                    ctx, pidx.n_blocks, mask,
+                                    outs[1], outs[2], outs[3], outs[4])
+        for i in 1:4
+            ref = scalar_topk(pidx, preps[i], combs[i], 0, pidx.n_blocks,
+                              mask, k)
+            @test TurboVec.sorted_results(hs[i]) ==
+                  TurboVec.sorted_results(ref)
+        end
+    end
+end
+
 # One single-block scan kernel vs the scalar reference.
 function block_parity(scan_kernel!, idx, prep, comb, ctx, k = 10)
     h1 = scalar_topk(idx, prep, comb, 0, idx.n_blocks, nothing, k)
@@ -64,7 +88,7 @@ function batch_pairing_parity(rng)
     idx = TurboQuantIndex(128, 4)
     X = rand_rows(rng, 130, 128)
     add!(idx, X)
-    for nq in (7, 8)
+    for nq in (4, 5, 6, 7, 8)
         Q = rand_rows(rng, nq, 128)
         s, i = search(idx, Q, 10)
         for r in 1:nq
@@ -147,6 +171,20 @@ end
         batch_pairing_parity(rng)
     else
         @info "no SIMD kernels available; scalar kernel only"
+    end
+
+    if TurboVec.HAS_AVX512BW && TurboVec.HAS_AVX2
+        @testset "quad kernel parity" begin
+            for (dim, bits, n) in ((128, 4, 130), (64, 4, 33), (768, 4, 65),
+                                   (2048, 2, 65), (32, 3, 10))
+                P = rand_rows(rng, n, dim)
+                qs = [rand_rows(rng, 1, dim)[1, :] for _ in 1:4]
+                m = falses(n)
+                m[1:3:end] .= true
+                quad_parity(P, dim, bits, n, qs,
+                            (nothing, TurboVec.pack_mask(m)))
+            end
+        end
     end
 end
 

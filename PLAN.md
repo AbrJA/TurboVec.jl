@@ -275,3 +275,17 @@ Measured (i7-9800X, `-t 4`, k=10, 4-bit): staged vs exhaustive single
 query 1.31 vs 2.13 ms at 100k × 768, 1.08 vs 1.31 ms at 65k × 768; the
 gate avoids staged where it does not pay (small indexes, large k, small
 dimension).
+
+### Phase F — kernel work (landed)
+
+Phase 0 baseline (i7-9800X, tvbench 1.1.2 vs bench2, k = 64, nq = 100):
+Rust runs its classic four-query AVX-512BW kernel here (no VNNI/VBMI, so
+staged is off); Julia pair kernel was ~1.5–1.6× slower (16t: 0.29 vs
+0.18 ms/q 4-bit, 0.15 vs 0.10 2-bit; 1t: 2.23 vs 1.40, 1.16 vs 0.80).
+Phase 1 added `scan_quad` (four queries × block pair on AVX-512BW, u16
+accumulators flushed to exact f32 totals, classic epilogue): 16t 4-bit
+0.21 vs Rust 0.18, 2-bit 0.12 vs 0.10; 1t 4-bit 1.65 vs 1.40, 2-bit 0.93
+vs 0.80; 1536 × 50k 4-bit 1t 1.75 vs 1.47. Batch search is within
+~1.05–1.2× of Rust; staged opt-in is now a single-query win (1.49 → 1.07
+ms at k = 10) and batch parity. Next: staged per-worker workspace reuse,
+Val{bits} encode/LUT specialization, then optional VNNI/i8mm kernels.
