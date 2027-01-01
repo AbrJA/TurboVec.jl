@@ -313,8 +313,7 @@ function LutWorkspace(dim::Int, bits::Int)
     nq_tables = HAS_AVX512BW ? 4 : 2
     LutWorkspace(Vector{Float32}(undef, dim), Vector{Float32}(undef, dim),
                  LutScratch(bits),
-                 nq_tables == 4 ? Vector{UInt8}(undef, 32 * ng) : UInt8[],
-                 Vector{UInt8}(undef, 32 * ng),
+                 Vector{UInt8}(undef, 32 * ng), Vector{UInt8}(undef, 32 * ng),
                  nq_tables == 4 ? Vector{UInt8}(undef, 32 * ng) : UInt8[],
                  nq_tables == 4 ? Vector{UInt8}(undef, 32 * ng) : UInt8[],
                  Vector{UInt8}(undef, ncomb), Vector{UInt8}(undef, ncomb),

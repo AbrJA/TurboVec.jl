@@ -66,6 +66,21 @@
     @inferred keys(m)
 end
 
+@testset "batch workspace buffers" begin
+    ws = TurboVec.LutWorkspace(64, 4)
+    ng = TurboVec.n_byte_groups(64, 4)
+    @test length(ws.tableA) == 32 * ng
+    @test length(ws.tableB) == 32 * ng
+    if TurboVec.HAS_AVX512BW
+        @test length(ws.tableC) == 32 * ng
+        @test length(ws.tableD) == 32 * ng
+        @test length(ws.outC) == 64 && length(ws.outD) == 64
+    else
+        @test isempty(ws.tableC) && isempty(ws.tableD)
+        @test isempty(ws.outC) && isempty(ws.outD)
+    end
+end
+
 @testset "allocation ceilings" begin
     rng = MersenneTwister(0x75AC)
     dim = 64
