@@ -92,17 +92,53 @@ end
 
 # Sign-plane query tables: the 16-entry nibble table over ±q sums,
 # folded with the same TQ+ bias correction as the classic tables.
-function _prepare_sign_lut!(index::TurboQuantIndex, q::Vector{Float32},
-                            sc::LutScratch, bias_corr::Float32)
-    dim = index.dim
+function _prepare_sign_lut!(table::Vector{UInt8}, comb::Vector{UInt8},
+                            sc::LutScratch, q::Vector{Float32}, dim::Int,
+                            bias_corr::Float32)
     nsg = dim ÷ 8
-    table = Vector{UInt8}(undef, 32 * nsg)
-    comb = uses_nibble_kernels() ? UInt8[] : Vector{UInt8}(undef, 256 * nsg)
     scale, bias = build_sign_lut!(table, sc.vals, q, dim)
     if !uses_nibble_kernels()
         _build_comb!(comb, table, nsg)
     end
     PreparedLut(table, comb, scale, bias + bias_corr, nsg)
+end
+
+"""
+Per-worker reusable buffers for the staged route: query working vectors,
+LUT scratch and tables, the sign shortlist, candidate buffer and top-k
+collector, all overwritten/reset per query. Must not be shared across
+concurrent tasks.
+"""
+struct StagedWorkspace
+    q::Vector{Float32}
+    rot::Vector{Float32}
+    scratch::LutScratch
+    sign_table::Vector{UInt8}
+    sign_comb::Vector{UInt8}
+    table::Vector{UInt8}
+    comb::Vector{UInt8}
+    short::Shortlist
+    cands::Vector{Int}
+    out::Vector{Float32}
+    topk::TopK
+end
+
+function StagedWorkspace(dim::Int, bits::Int, k::Int)
+    ng = n_byte_groups(dim, bits)
+    nsg = dim ÷ 8
+    ncomb = uses_nibble_kernels() ? 0 : 256 * ng
+    ncomb_sign = uses_nibble_kernels() ? 0 : 256 * nsg
+    short_len = _staged_shortlist_len(k, bits)
+    StagedWorkspace(Vector{Float32}(undef, dim), Vector{Float32}(undef, dim),
+                    LutScratch(bits),
+                    Vector{UInt8}(undef, 32 * nsg),
+                    Vector{UInt8}(undef, ncomb_sign),
+                    Vector{UInt8}(undef, 32 * ng),
+                    Vector{UInt8}(undef, ncomb),
+                    Shortlist(short_len),
+                    Vector{Int}(undef, short_len),
+                    Vector{Float32}(undef, 64),
+                    TopK(k))
 end
 
 # Exact classic kernel scores for one 32-vector block into `out` (the
@@ -143,11 +179,10 @@ end
 # one block scan per block that holds a candidate, and insert them into
 # `topk`. Scores are bit-identical to the exhaustive scan's.
 function _rescore_candidates!(topk::TopK, prep::PreparedLut, ctx::ScanCtx,
-                              cands::Vector{Int}, out::Vector{Float32})
+                              cands::Vector{Int}, nc::Int, out::Vector{Float32})
     scales = ctx.scales
     n = ctx.n
     j = 1
-    nc = length(cands)
     while j <= nc
         b = @inbounds cands[j] ÷ BLOCK
         _block_scores!(out, prep, ctx, b)
@@ -171,13 +206,13 @@ const SIGN_CENTRE = 0.5f0
 
 function _search_staged_one!(index::TurboQuantIndex, qrow::AbstractVector{Float32},
                              k::Int, block_parallel::Bool,
-                             mask::Union{Nothing,Vector{UInt64}})
+                             mask::Union{Nothing,Vector{UInt64}},
+                             ws::Union{Nothing,StagedWorkspace} = nothing)
     dim = index.dim
-    bits = index.bit_width
-    q = Vector{Float32}(undef, dim)
-    rot = Vector{Float32}(undef, dim)
+    ws === nothing && (ws = StagedWorkspace(dim, index.bit_width, k))
+    q = ws.q
+    rot = ws.rot
     bias_corr = _rotate_query!(index, qrow, q, rot)
-    sc = LutScratch(bits)
     qsign = q
     if !isempty(index.tqplus_shift)
         shift = index.tqplus_shift
@@ -187,27 +222,26 @@ function _search_staged_one!(index::TurboQuantIndex, qrow::AbstractVector{Float3
         end
         qsign = rot
     end
-    prep_sign = _prepare_sign_lut!(index, qsign, sc, bias_corr)
-    short_len = _staged_shortlist_len(k, bits)
+    prep_sign = _prepare_sign_lut!(ws.sign_table, ws.sign_comb, ws.scratch,
+                                   qsign, dim, bias_corr)
     planes = _sign_planes!(index)
     ctx_sign = ScanCtx(planes, index.scales, index.n, dim ÷ 8)
-    out = Vector{Float32}(undef, 64)
-    short = _collect_scan!(ctx_sign, prep_sign, Shortlist(short_len),
-                           block_parallel, mask, out)
-    cands = Vector{Int}(undef, short.size)
-    @inbounds for i in 1:short.size
+    _reset!(ws.short)
+    short = _collect_scan!(ctx_sign, prep_sign, ws.short, block_parallel,
+                           mask, ws.out)
+    cands = ws.cands
+    nc = short.size
+    @inbounds for i in 1:nc
         cands[i] = short.indices[i]
     end
     # Rescore in slot order so ties at the top-k boundary resolve the way
     # the exhaustive scan resolves them.
-    sort!(cands)
-    ng = n_byte_groups(dim, bits)
-    table = Vector{UInt8}(undef, 32 * ng)
-    comb = uses_nibble_kernels() ? UInt8[] : Vector{UInt8}(undef, 256 * ng)
-    prep = _lut_from_query!(index, q, sc, table, comb, bias_corr)
+    sort!(view(cands, 1:nc))
+    prep = _lut_from_query!(index, q, ws.scratch, ws.table, ws.comb, bias_corr)
     ctx = ScanCtx(index)
-    topk = TopK(k)
-    _rescore_candidates!(topk, prep, ctx, cands, out)
+    topk = ws.topk
+    _reset!(topk)
+    _rescore_candidates!(topk, prep, ctx, cands, nc, ws.out)
     sorted_results(topk)
 end
 
@@ -220,9 +254,10 @@ function _search_batch_staged!(index::TurboQuantIndex, queries::AbstractMatrix{F
         _write_row!(scores, indices, 1, s1, ix1, k_eff)
     else
         _parallel_for(nq) do lo, hi
+            ws = StagedWorkspace(index.dim, index.bit_width, k_eff)
             for qi in lo:hi
                 s, ix = _search_staged_one!(index, view(queries, qi, :), k_eff,
-                                            false, mask)
+                                            false, mask, ws)
                 _write_row!(scores, indices, qi, s, ix, k_eff)
             end
         end

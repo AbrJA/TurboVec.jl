@@ -355,7 +355,13 @@ function _lut_from_query!(index::TurboQuantIndex, q::Vector{Float32},
     dim = index.dim
     bits = index.bit_width
     ng = n_byte_groups(dim, bits)
-    scale, bias = build_query_lut!(table, sc, q, index.centroids, bits, dim)
+    scale, bias = if bits == 4
+        build_query_lut!(table, sc, q, index.centroids, dim, Val(4))
+    elseif bits == 3
+        build_query_lut!(table, sc, q, index.centroids, dim, Val(3))
+    else
+        build_query_lut!(table, sc, q, index.centroids, dim, Val(2))
+    end
     # The 256-entry combined table per byte group is the scalar kernel's
     # input only; hosts with nibble kernels never read it, so they skip
     # building it entirely (at dim 768 / 4-bit that is ~100 KB per query).

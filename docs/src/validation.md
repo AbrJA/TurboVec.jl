@@ -86,6 +86,12 @@ of materialising the `32 × ng` value matrix): an 8-query batch at dim 768/4-bit
 ~41 KB single-threaded (~139 KB at 4 threads) against ~610 KB before, a single query drops
 from ~73 KB to ~21 KB, and `prepare_lut` itself is ~13% faster (no 49 KB round-trip).
 `TopK` results are sorted as concrete `(score, index)` pairs (2–3× faster for k ≥ 64).
+Staged search reuses a per-worker `StagedWorkspace` (sign/classic tables, shortlist,
+candidates, out buffer, top-k): a 100-query staged batch at 768/4-bit drops from ~3.16 MB
+to ~760 KB of allocations at 16 threads (8-query batch at dim 64: 33.7 KB on 1 thread,
+61.5 KB on 4 threads; single staged query 12 KB / 28 KB). `build_query_lut!` is specialised
+on `Val{bits}`: `prepare_lut` 172 → 91 µs (4-bit, dim 768), 154 → 85 µs (3-bit), 47 → 41 µs
+(2-bit).
 
 Measured and rejected, with the numbers that killed them (100k × 768 4-bit scan, 1 thread):
 
@@ -94,6 +100,7 @@ Measured and rejected, with the numbers that killed them (100k × 768 4-bit scan
 | u16 low/high-byte accumulator trick (Rust-style, no widening) | exact, but 3.42 ms vs 3.35 ms — no gain |
 | software prefetch 256 B / 512 B / 1 KiB ahead | 3.28 / 4.40 / 3.62 ms — ≤2% at best |
 | Q=4 query blocking (first f32 prototype) | 3.03 ms/query vs 1.89 for Q=2 — register spills; later solved with u16 accumulators flushed to f32 totals (`scan_quad`) |
+| `Val{bits}` in `quantize_scale_pack!` | 4-bit 5.71 → 7.45 µs/row (code bloat); kept only for `build_query_lut!` |
 | full-matrix transpose before encode | `permutedims` 3.8–5.2 µs/row vs 1.3–1.8 µs/row saved |
 | two-level 4-bit boundary scan | 4.6 vs 5.0 ns/coord ≈ 2% of encode |
 

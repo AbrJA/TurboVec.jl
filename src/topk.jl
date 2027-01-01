@@ -136,6 +136,19 @@ end
     nothing
 end
 
+"""Reset a collector for reuse; a later scan overwrites its entries."""
+@inline function _reset!(h::TopK)
+    h.size = 0
+    h.min_score = -Inf32
+    h.min_pos = 0
+    nothing
+end
+
+@inline function _reset!(h::Shortlist)
+    h.size = 0
+    nothing
+end
+
 @inline function insert_result!(h::Shortlist, s::Float32, idx::Int)
     if h.size < h.cap
         h.size += 1

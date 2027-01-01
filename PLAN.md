@@ -287,5 +287,9 @@ accumulators flushed to exact f32 totals, classic epilogue): 16t 4-bit
 0.21 vs Rust 0.18, 2-bit 0.12 vs 0.10; 1t 4-bit 1.65 vs 1.40, 2-bit 0.93
 vs 0.80; 1536 × 50k 4-bit 1t 1.75 vs 1.47. Batch search is within
 ~1.05–1.2× of Rust; staged opt-in is now a single-query win (1.49 → 1.07
-ms at k = 10) and batch parity. Next: staged per-worker workspace reuse,
-Val{bits} encode/LUT specialization, then optional VNNI/i8mm kernels.
+ms at k = 10) and batch parity. Phase G (landed): staged per-worker
+`StagedWorkspace` (100-query staged batch 3.16 MB → 760 KB at 16 threads;
+single 12/28 KB) and `Val{bits}` for `build_query_lut!` (`prepare_lut`
+172 → 91 µs 4-bit, 154 → 85 µs 3-bit, 47 → 41 µs 2-bit); `Val{bits}` in
+`quantize_scale_pack!` measured slower and was reverted. Next: optional
+VNNI/i8mm kernels, `sync!`, planes persistence, registry.

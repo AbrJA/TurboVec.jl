@@ -87,6 +87,17 @@ end
         @test search(idx2, Q, k; staged = true) == search(idx2, Q, k)
     end
 
+    @testset "staged workspace reuse" begin
+        idx = TurboQuantIndex(dim, 4)
+        add!(idx, X)
+        for _ in 1:3
+            search(idx, Q, k; staged = true)
+            search(idx, vec(Q[1, :]), k; staged = true)
+        end
+        @test (@allocated search(idx, Q, k; staged = true)) < 400_000
+        @test (@allocated search(idx, vec(Q[1, :]), k; staged = true)) < 300_000
+    end
+
     @testset "masked staged search" begin
         idx = TurboQuantIndex(dim, 4)
         add!(idx, X)

@@ -59,11 +59,12 @@ end
 # `(lo_min, lo_max, hi_min, hi_max)`.
 @inline function _group_values!(vals::Vector{Float32},
                                 q_rot_row::AbstractVector{Float32},
-                                centroids::Vector{Float32}, bits::Int, g::Int,
-                                c4::NTuple{4,Float32}, cpn::Int, code_mask::Int,
-                                prods::Matrix{Float32})
-    ds = g * (8 ÷ bits)
-    if bits == 2
+                                centroids::Vector{Float32}, ::Val{BITS},
+                                g::Int, c4::NTuple{4,Float32}, cpn::Int,
+                                code_mask::Int,
+                                prods::Matrix{Float32}) where {BITS}
+    ds = g * (8 ÷ BITS)
+    if BITS == 2
         lo_min, lo_max = _sub2!(vals, 1, q_rot_row, ds + 1, c4)
         hi_min, hi_max = _sub2!(vals, 17, q_rot_row, ds + 3, c4)
         return (lo_min, lo_max, hi_min, hi_max)
@@ -71,7 +72,7 @@ end
     # first sub-table: coords ds .. ds+cpn-1
     @inbounds for c in 0:(cpn - 1)
         qq = q_rot_row[ds + c + 1]
-        for code in 0:((1 << bits) - 1)
+        for code in 0:((1 << BITS) - 1)
             prods[c + 1, code + 1] = qq * centroids[code + 1]
         end
     end
@@ -80,7 +81,7 @@ end
     @inbounds for nib in 0:15
         s = 0.0f0
         for c in 0:(cpn - 1)
-            sh = (cpn - 1 - c) * bits
+            sh = (cpn - 1 - c) * BITS
             code = (nib >> sh) & code_mask
             s += prods[c + 1, code + 1]
         end
@@ -91,7 +92,7 @@ end
     # second sub-table: coords ds+cpn ..
     @inbounds for c in 0:(cpn - 1)
         qq = q_rot_row[ds + cpn + c + 1]
-        for code in 0:((1 << bits) - 1)
+        for code in 0:((1 << BITS) - 1)
             prods[c + 1, code + 1] = qq * centroids[code + 1]
         end
     end
@@ -100,7 +101,7 @@ end
     @inbounds for nib in 0:15
         s = 0.0f0
         for c in 0:(cpn - 1)
-            sh = (cpn - 1 - c) * bits
+            sh = (cpn - 1 - c) * BITS
             code = (nib >> sh) & code_mask
             s += prods[c + 1, code + 1]
         end
@@ -112,19 +113,21 @@ end
 end
 
 """
-    build_query_lut!(table, sc, q_rot_row, centroids, bits, dim) -> (scale, bias)
+    build_query_lut!(table, sc, q_rot_row, centroids, dim, Val(bits)) -> (scale, bias)
 
 Fill the per-query nibble table `table` (32 entries per byte group) in
 rotated (and TQ+-inverse-calibrated) query space and return the score
 constants. `sc` holds caller-owned scratch, overwritten on every call.
+The bit width is a `Val` type parameter so the group loops unroll.
 """
 function build_query_lut!(table::Vector{UInt8}, sc::LutScratch,
                           q_rot_row::AbstractVector{Float32},
-                          centroids::Vector{Float32}, bits::Int, dim::Int)
-    cpb = 8 ÷ bits
+                          centroids::Vector{Float32}, dim::Int,
+                          ::Val{BITS}) where {BITS}
+    cpb = 8 ÷ BITS
     cpn = cpb ÷ 2
     ng = dim ÷ cpb
-    code_mask = (1 << bits) - 1
+    code_mask = (1 << BITS) - 1
     vals = sc.vals
     prods = sc.prods
 
@@ -132,9 +135,10 @@ function build_query_lut!(table::Vector{UInt8}, sc::LutScratch,
     bias = 0.0f0
     c4 = (centroids[1], centroids[2], centroids[3], centroids[4])
     for g in 0:(ng - 1)
-        lo_min, lo_max, hi_min, hi_max = _group_values!(vals, q_rot_row, centroids, bits, g,
-                                                        c4, cpn,
-                                                        code_mask, prods)
+        lo_min, lo_max, hi_min, hi_max = _group_values!(vals, q_rot_row,
+                                                        centroids, Val(BITS), g,
+                                                        c4, cpn, code_mask,
+                                                        prods)
         bias += lo_min + hi_min
         ls = lo_max - lo_min
         hs = hi_max - hi_min
@@ -152,7 +156,8 @@ function build_query_lut!(table::Vector{UInt8}, sc::LutScratch,
     end
 
     for g in 0:(ng - 1)
-        lo_min, _, hi_min, _ = _group_values!(vals, q_rot_row, centroids, bits, g, c4, cpn,
+        lo_min, _, hi_min, _ = _group_values!(vals, q_rot_row, centroids,
+                                              Val(BITS), g, c4, cpn,
                                               code_mask, prods)
         @inbounds for sub in 0:1
             m = sub == 0 ? lo_min : hi_min

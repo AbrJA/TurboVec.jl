@@ -6,6 +6,21 @@ All notable changes to TurboVec.jl are documented here. The format follows
 calibration and rotation are part of the file format, any change to them is a
 breaking change.
 
+## [1.1.2] - 2026-12-31
+
+### Changed
+- Staged search reuses a per-worker `StagedWorkspace` (sign and classic
+  LUT tables, scratch, shortlist, candidate buffer, out buffer and top-k
+  collector): 100-query staged batch allocations at 768/4-bit drop from
+  ~3.16 MB to ~760 KB at 16 threads; an 8-query batch at dim 64 is
+  33.7 KB on one thread / 61.5 KB on four; single staged query 12 KB /
+  28 KB. Results unchanged.
+- `build_query_lut!` is specialised on `Val{bits}`: `prepare_lut`
+  172 → 91 µs (4-bit, dim 768), 154 → 85 µs (3-bit), 47 → 41 µs (2-bit),
+  which speeds single-query search and staged preparation. A `Val{bits}`
+  variant of `quantize_scale_pack!` measured slower (4-bit 5.71 → 7.45
+  µs/row) and was rejected.
+
 ## [1.1.1] - 2026-12-31
 
 ### Changed
