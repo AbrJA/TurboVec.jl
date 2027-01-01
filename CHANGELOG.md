@@ -31,6 +31,16 @@ search results are unchanged).
   worker chunks; large `add!`/`search` validation now runs in parallel
   chunks and reports the same first row-major invalid coordinate.
 
+### Fixed
+- The AVX2 scan kernels use only <=256-bit vector types and the AVX2
+  two-query kernel accumulates directly in `i32` (no `u16` flush), so a
+  host whose compiler target enables AVX-512 can no longer lower the
+  AVX2 kernels to zmm/EVEX instructions (Julia applies native target
+  features to `llvmcall` IR regardless of function attributes; this
+  fixes an illegal-instruction crash on a CI runner).
+- CI: the Documentation job sets up Julia again (a workflow bump had
+  reverted the fix).
+
 ### Changed
 - `dev/tvref` and `dev/tvbench` pin `turbovec = "=1.1.2"`; regenerated
   golden bytes are unchanged and `dev/validate.jl` reports `ALL OK`.

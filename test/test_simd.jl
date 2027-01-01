@@ -150,6 +150,21 @@ end
     end
 end
 
+@testset "AVX2 IR stays within 256-bit vectors" begin
+    # Julia compiles llvmcall IR with the host's native target features
+    # regardless of the function attributes, so a wider type here would
+    # be lowered to AVX-512 instructions on an AVX-512 host.
+    for ir in (TurboVec.SCAN_IR_AVX2, TurboVec.SCAN_PAIR2_IR_AVX2)
+        # shufflevector mask constants are not value types
+        trimmed = replace(ir, r"<\d+ x i32> <[^>]*>" => "")
+        for m in eachmatch(r"<(\d+) x (?:i|f)(\d+)>", trimmed)
+            lanes = parse(Int, m.captures[1])
+            bits = parse(Int, m.captures[2])
+            @test lanes * bits <= 256
+        end
+    end
+end
+
 @testset "nibble-kernel comb skip" begin
     @test TurboVec.uses_nibble_kernels() ==
           (TurboVec.HAS_AVX512BW || TurboVec.HAS_AVX2 || TurboVec.HAS_NEON)
